@@ -1,6 +1,8 @@
 * text=auto eol=lf
+*.jpg binary
 *.mp4 binary
 *.png binary
+*.ttf binary
 *.r16 binary
 *.npy binary
 *.raw binary
