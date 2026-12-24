@@ -4,6 +4,13 @@
 
 ![Snow-lit mountains reflected in an alpine lake at golden hour](docs/images/alpine.png)
 
+[Watch the launch film](docs/media/basalt.mp4?raw=true) · 38 seconds · [English captions](docs/media/basalt.en.srt)
+
+We turned the contour lines in the Tersa Labs logo into a heightmap for
+the opening shot. Basalt rendered the terrain offline on an Intel Core
+i5-11400F. The film plays at 60 FPS. See [performance](#performance) for
+interactive frame rates.
+
 ## Build and launch
 
 Basalt targets Windows 11 x86-64. Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22),

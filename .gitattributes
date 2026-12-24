@@ -1,4 +1,5 @@
 * text=auto eol=lf
+*.mp4 binary
 *.png binary
 *.r16 binary
 *.npy binary
