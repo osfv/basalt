@@ -118,6 +118,12 @@ perspective-correct interpolation.
 Run `blood check`, `blood lint` and `blood test` from the repository root.
 The [build guide](docs/build.md#verify-the-build) also covers tests with memory guards.
 
+## License
+
+The Basalt engine source code is available under the [MIT License](LICENSE).
+The license excludes the Basalt and Tersa Labs branding, the Basalt Display
+typeface, the gallery images and the launch film.
+
 ## Launch film
 
 https://github.com/user-attachments/assets/6e906f4c-2495-40e7-9d4a-0d833065f6f1
