@@ -120,13 +120,13 @@ The [build guide](docs/build.md#verify-the-build) also covers tests with memory 
 
 ## Launch film
 
-[![Glowing contour lines trace the Tersa Labs mark in stone. Play the Basalt film.](docs/media/contours.jpg)](docs/media/basalt.mp4?raw=true)
+https://github.com/user-attachments/assets/6e906f4c-2495-40e7-9d4a-0d833065f6f1
+
+Unmute for sound · [Download MP4 (38 seconds)](docs/media/basalt.mp4?raw=true) · [English captions](docs/media/basalt.en.srt)
 
 We turned the contour lines in our logo into a heightmap for the opening
 shot. Basalt rendered the terrain offline on an Intel Core i5-11400F.
 The film plays at 60 FPS.
-
-[Watch the film (38 seconds)](docs/media/basalt.mp4?raw=true) · [English captions](docs/media/basalt.en.srt)
 
 ---
 
