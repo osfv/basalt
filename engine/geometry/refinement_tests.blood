@@ -1,0 +1,78 @@
+namespace basalt
+
+test "refined edges agree on position and UV above and below the detail threshold" {
+    let v = patch_vertices(3, 3)
+    for vertex in mut v {
+        vertex.uv = v2(vertex.position.x * 0.45, vertex.position.z * 0.45)
+    }
+    let d = Refinement { cell: 1.0, seed: 38 }
+    for a in [0.0f32, 0.01, 1.0] {
+        for b in [0.0f32, 0.80, 1.0] {
+            let nw = Patch { nw: v[0], ne: v[1], sw: v[3], se: v[4], weight: v4(0.7, a, a, b) }
+            let east = Patch { nw: v[1], ne: v[2], sw: v[4], se: v[5], weight: v4(a, 0.5, b, 0.75) }
+            let south = Patch { nw: v[3], ne: v[4], sw: v[6], se: v[7], weight: v4(a, b, 0.5, 0.75) }
+            for i in 0..5u64 {
+                let t = i.to_f32() * 0.25
+                let l = refined_vertex(nw, d, 1.0, t)
+                let r = refined_vertex(east, d, 0.0, t)
+                let top = refined_vertex(nw, d, t, 1.0)
+                let bottom = refined_vertex(south, d, t, 0.0)
+                assert l.position == r.position && l.uv == r.uv
+                assert top.position == bottom.position && top.uv == bottom.uv
+            }
+        }
+    }
+}
+
+test "subdivided and original cells cover the entire grid across chunk transitions" {
+    provide { std.tasks.PoolTasks } {
+        let v = patch_vertices(69, 73)
+        let g = Grid.new(v, 69, 73, 1.0)
+        let r = Raster.new(340, 360)
+        let batches = Vec.filled<Raster>(7, staging(340, 360))
+        r.orthographic = true
+        for b in mut batches { b.orthographic = true }
+        let center = v3(34.0, 0.0, 36.0)
+        let m = orthographic(68.0, 72.0, 0.0, 30.0).mul(look_at(center.add(Vec3 { y: 20.0 }), center, Vec3 { z: -1.0 }))
+        for phase in 0..8u64 {
+            let eye = v3(0.45 + phase.to_f32() * 9.0, 3.0, 31.7)
+            g.detail = Refinement { cell: 1.0, seed: 7 }
+            select_lod(mut g, eye, 480.0, 7.5)
+            r.begin()
+            submit_grid(mut r, v, g, m, .Shaded)
+            r.draw(Texture.empty(), false)
+            assert r.stats.visible > 68 * 72 * 2
+            let reference = r.samples.clone()
+            let _ = setup_batches(mut batches, v, g, m, .Shaded)
+            draw_tiles(mut r, Texture.empty(), false, batches)
+            for i in 0..r.samples.len() {
+                assert reference[i].depth > 0.0 && reference[i].depth == r.samples[i].depth
+            }
+        }
+    }
+}
+
+test "a refined cliff shares its silhouette with a coarser neighbor" {
+    let v = patch_vertices(65, 33)
+    for vertex in mut v {
+        let p = vertex.position
+        vertex.position.y = if p.x < 32.0 { 0.0 }
+            else if p.x == 32.0 && p.z == 17.0 { 15.0 }
+            else { 20.0 + 60.0 * (p.x - 32.0) }
+    }
+    let g = Grid.new(v, 65, 33, 1.0)
+    g.detail = Refinement { cell: 1.0, seed: 7 }
+    let r = Raster.new(101, 101)
+    let eye = v3(31.0, 0.1, 17.0)
+    let center = v3(32.0, 17.5, 17.0)
+    let camera = Camera.aim(eye, center, 92.0)
+    choose_lod(mut g, 101, camera, 7.5)
+    assert g.chunks[0].refine && !g.chunks[1].refine && g.chunks[1].step == 2
+    let m = perspective(92.0, 1.0, 0.01, 2000.0).mul(camera.view_matrix())
+    r.begin()
+    submit_grid(mut r, v, g, m, .Shaded)
+    r.draw(Texture.empty(), false)
+    // The coarse edge spans the notch. A raw corner on the near side
+    // would leave a hole through which the viewer could see the sky.
+    assert r.samples[50 * 101 + 50].depth > 0.0
+}

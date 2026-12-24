@@ -1,0 +1,83 @@
+namespace basalt
+
+@derive(Copy)
+priv struct SurfaceSample {
+    priv point: Vec3
+    priv normal: Vec3
+    priv hollow: f32
+    priv sunlight: f32
+    priv ambient: f32
+}
+
+@inline
+priv fn SurfaceSample.lerp(a: SurfaceSample, b: SurfaceSample, t: f32) -> SurfaceSample {
+    SurfaceSample {
+        point: a.point.lerp(b.point, t)
+        normal: a.normal.lerp(b.normal, t)
+        hollow: a.hollow.lerp(b.hollow, t)
+        sunlight: a.sunlight.lerp(b.sunlight, t)
+        ambient: a.ambient.lerp(b.ambient, t)
+    }
+}
+
+// Use the same integer subdivision on both axes. Original vertices then
+// coincide with texel centres, even along the shorter side of a narrow grid.
+priv fn texture_step(width: u64, height: u64) -> u64
+    requires width >= 2 && height >= 2 && width < 512 && height < 512
+{
+    std.num.min(32u64, 1024 / (std.num.max(width, height) - 1))
+}
+
+/// A Talus grid can have only 64 samples per side. Interpolating final colours
+/// would blur material boundaries across entire cells. Evaluate the materials
+/// after interpolating their inputs, keeping the mesh at its native resolution.
+priv fn detailed_surface(h: Heightfield, env: Habitat) -> (Vec<Vertex>, Texture) needs { std.tasks.Tasks }
+    requires h.width >= 2 && h.height >= 2 && h.width < 512 && h.height < 512
+        && h.width * h.height == h.heights.len()
+{
+    let step = texture_step(h.width, h.height)
+    let width = (h.width - 1) * step + 1
+    let height = (h.height - 1) * step + 1
+    let sunlight = visibility(h, env.light.sun)
+    let samples = Vec.with_capacity<SurfaceSample>(h.heights.len())
+    let vertices = Vec.with_capacity<Vertex>(h.heights.len())
+    for z in 0..h.height {
+        let pz = (z.to_f32() - 0.5 * (h.height - 1).to_f32()) * h.dz
+        for x in 0..h.width {
+            let i = z * h.width + x
+            let px = (x.to_f32() - 0.5 * (h.width - 1).to_f32()) * h.dx
+            let y = h.heights[i]
+            let point = v3(px, y, pz)
+            let slope = slope_at(h, x, z, y)
+            samples.push(SurfaceSample {
+                point, normal: slope.normal, hollow: slope.hollow
+                sunlight: sunlight[i], ambient: occlusion(h, x, z, y)
+            })
+            let uv = v2(((x * step).to_f32() + 0.5) / width.to_f32(), ((z * step).to_f32() + 0.5) / height.to_f32())
+            vertices.push(Vertex { position: point, normal: slope.normal, uv })
+        }
+    }
+
+    let texels = Vec.filled<Vec3>(width * height, Vec3 {})
+    let dst = texels.slice_mut(0, width * height)
+    let stride = h.width
+    let rows = h.height
+    let inv_step = 1.0 / step.to_f32()
+    std.tasks.par_for_chunks_mut(mut dst, width) { z, mut row =>
+        let y0 = (z / step) * stride
+        let y1 = std.num.min(z / step + 1, rows - 1) * stride
+        let v = (z % step).to_f32() * inv_step
+        for x in 0..width {
+            let x0 = x / step
+            let x1 = std.num.min(x0 + 1, stride - 1)
+            let u = (x % step).to_f32() * inv_step
+            let top = samples[y0 + x0].lerp(samples[y0 + x1], u)
+            let bottom = samples[y1 + x0].lerp(samples[y1 + x1], u)
+            let sample = top.lerp(bottom, v)
+            let normal = sample.normal.normalize()
+            let albedo = ground_color(env, sample.point, Slope { normal, hollow: sample.hollow })
+            row[x] = illuminate(albedo, normal, env.light, sample.sunlight, sample.ambient)
+        }
+    }
+    (vertices, Texture { width, height, texels })
+}

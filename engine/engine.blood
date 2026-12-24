@@ -1,0 +1,209 @@
+namespace basalt
+
+/// Static scene caches survive both camera motion and render-size changes.
+pub struct Engine {
+    pub scene: Scene
+    pub camera: Camera
+    pub home: Camera
+    pub mode: Mode
+    pub focus: Vec3
+    pub extent: f32
+    pub frame: Frame
+    pub stats: Stats
+    pub grid_width: u64
+    pub grid_height: u64
+    priv settings: Settings
+    priv buffer: Raster
+    priv batches: Vec<Raster>
+    priv clearance: [f32; 32]
+    priv mirror: Reflection
+    priv maps: Patterns
+    priv curve: Vec<u8>
+}
+
+priv fn blank_frame(width: u64, height: u64) -> Frame {
+    Frame { width, height, pixels: Vec.filled<u32>(width * height, 0) }
+}
+
+/// Validate before allocating. The limit includes the enlarged samples used by SSAA.
+pub fn supports_frame(width: u64, height: u64, samples: u64) -> bool {
+    samples >= 1 && samples <= 4 && width > 0 && height > 0
+        && width <= 16384 / samples && height <= 16384 / samples
+        && width * height * samples * samples <= 35_389_440
+}
+
+pub fn engine(move scene: Scene, settings: Settings, width: u64, height: u64) -> Engine
+    needs { std.tasks.Tasks }
+    requires supports_frame(width, height, settings.samples)
+{
+    let n = settings.samples
+    let camera = scene.home
+    let focus = scene.focus
+    let extent = scene.extent
+    let grid_width = scene.grid.width - 2 * scene.grid.border
+    let grid_height = scene.grid.height - 2 * scene.grid.border
+    // Split above pool width for uneven visibility without storing a set of
+    // tile bins for every chunk.
+    let count = if settings.serial { 0u64 } else {
+        std.num.min(48u64, std.num.min(scene.grid.chunks.len(), std.tasks.Tasks.width() * 4))
+    }
+    let clearance = flight_clearance(scene, camera)
+    let mirror = reflection_target(width, height, settings.quality, scene.water, count)
+    let batches = Vec.filled<Raster>(count, staging(width * n, height * n))
+    Engine {
+        clearance, mirror, batches, scene, camera, home: camera, mode: settings.mode, focus, extent
+        frame: blank_frame(width, height), stats: Stats {}, grid_width, grid_height
+        settings, buffer: Raster.new(width * n, height * n)
+        maps: patterns(settings.seed), curve: transfer_table()
+    }
+}
+
+pub fn resize(mut e: Engine, width: u64, height: u64)
+    requires supports_frame(width, height, e.settings.samples)
+{
+    if e.frame.width == width && e.frame.height == height { return }
+    let n = e.settings.samples
+    e.frame = blank_frame(width, height)
+    e.mirror = reflection_target(width, height, e.settings.quality, e.scene.water, e.batches.len())
+    e.buffer = Raster.new(width * n, height * n)
+    e.batches = Vec.filled<Raster>(e.batches.len(), staging(width * n, height * n))
+}
+
+priv fn view_for(e: Engine) -> View {
+    let c = e.camera
+    let forward = c.forward()
+    let right = c.right()
+    let up = right.cross(forward)
+    let step = (c.fov * (std.f32.PI / 360.0)).tan() * 2.0 / e.buffer.height.to_f32()
+    let origin = forward.sub(right.scale(0.5 * (e.buffer.width - 1).to_f32() * step))
+        .add(up.scale(0.5 * (e.buffer.height - 1).to_f32() * step))
+    let b = e.scene.bounds
+    View {
+        eye: c.position, forward: origin, right: right.scale(step), up: up.scale(-step)
+        light: e.scene.light, inv_size: 1.0 / e.extent, sea: e.scene.sea, water: e.scene.water
+        pixel_scale: step / e.extent
+        floor_y: b.lo.y, inv_height: 1.0 / (b.hi.y - b.lo.y).max(0.001)
+        exposure: e.settings.exposure, mode: e.mode
+    }
+}
+
+@inline(always)
+priv fn resolve_pixel(v: View, color: Vec3, curve: [u8]) -> u32 {
+    if v.mode == .Shaded { display(color.scale(v.exposure), curve) } else { pack(color) }
+}
+
+priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [Sample], mirror: Reflection, maps: Patterns, curve: [u8], n: u64) {
+    let width = pixels.len()
+    let start = v.forward.add(v.up.scale((y * n).to_f32()))
+    if n == 1 {
+        let row = y * width
+        for x in 0..width {
+            let ray = start.add(v.right.scale(x.to_f32()))
+            pixels[x] = resolve_pixel(v, shade(scene, mirror, v, ray, samples[row + x], maps), curve)
+        }
+        return
+    }
+    let stride = width * n
+    for x in 0..width {
+        let sum = Vec3 {}
+        for j in 0..n {
+            let row = (y * n + j) * stride + x * n
+            let first = start.add(v.up.scale(j.to_f32()))
+            for i in 0..n {
+                let ray = first.add(v.right.scale((x * n + i).to_f32()))
+                sum = sum.add(shade(scene, mirror, v, ray, samples[row + i], maps))
+            }
+        }
+        let color = sum.scale(1.0 / (n * n).to_f32())
+        pixels[x] = resolve_pixel(v, color, curve)
+    }
+}
+
+priv fn resolve(mut frame: Frame, scene: Scene, v: View, samples: [Sample], mirror: Reflection, maps: Patterns, curve: [u8], settings: Settings)
+    needs { std.tasks.Tasks }
+{
+    let width = frame.width
+    let pixels = frame.pixels.slice_mut(0, width * frame.height)
+    if settings.serial {
+        for y in 0..frame.height {
+            resolve_row(mut pixels[y * width..(y + 1) * width], scene, y, v, samples, mirror, maps, curve, settings.samples)
+        }
+    } else {
+        std.tasks.par_for_chunks_mut(mut pixels, width) { y, mut row =>
+            resolve_row(mut row, scene, y, v, samples, mirror, maps, curve, settings.samples)
+        }
+    }
+}
+
+priv fn draw_scene(mut buffer: Raster, texture: Texture, wire: bool, serial: bool, batches: [Raster]) needs { std.tasks.Tasks } {
+    if serial { buffer.draw(texture, wire) }
+    else { draw_tiles(mut buffer, texture, wire, batches) }
+}
+
+@derive(Copy)
+pub struct Timings {
+    pub reflection: u64
+    pub setup: u64
+    pub raster: u64
+    pub resolve: u64
+}
+
+/// Render and report the elapsed wall time of each stage in nanoseconds.
+pub fn render_frame(mut e: Engine) -> Timings needs { std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    let c = e.camera
+    let near = e.extent * 0.00005
+    // Subtract the vertical datum first. Adding a small viewing range to a
+    // large absolute elevation can discard the entire range in f32.
+    let far = e.extent * 4.0 + (e.scene.bounds.hi.y - e.scene.bounds.lo.y)
+    let projection = perspective(c.fov, e.frame.width.to_f32() / e.frame.height.to_f32(), near, far)
+    // Compute the far plane directly. With georeferenced coordinates the
+    // subtraction w - z can erase the full viewing range in an f32 matrix.
+    // Only clip Z is reversed. Depth testing continues to use reciprocal W.
+    let z = near / (far - near)
+    projection.c = Vec4 { z, w: z * far }
+    // Both views must clip the same surface. Selecting LOD from the smaller
+    // mirror would change the relief and move the reflected shoreline.
+    if e.grid_width > 0 {
+        let target: f32 = match e.settings.quality { .Low => 19.0, .Medium => 13.0, .High => 7.5, .Ultra => 2.0 }
+        choose_lod(mut e.scene.grid, e.buffer.height, c, target)
+    }
+    let selected = std.perf.now_ns()
+    reflect_scene(mut e, projection)
+    let reflected = std.perf.now_ns()
+    let matrix = projection.mul(c.view_matrix())
+    if e.settings.serial { e.buffer.begin() } else { reset_geometry(mut e.buffer) }
+    if e.grid_width > 0 {
+        // Free flight can cross the bed. The reverse side must still
+        // occlude distant shores and the underside of the water surface.
+        let submerged = e.scene.water && c.position.y <= e.scene.sea && e.mode == .Shaded
+        e.buffer.cull_backfaces = !submerged
+        for batch in mut e.batches { batch.cull_backfaces = !submerged }
+        prepare_terrain(mut e.buffer, mut e.batches, e.scene.grid, e.scene.mesh.vertices,
+            matrix, e.mode, e.settings.serial)
+    } else if Frustum.from_matrix(matrix).intersects(e.scene.bounds) {
+        e.buffer.mesh(e.scene.mesh, matrix, e.mode)
+    } else {
+        e.buffer.stats.culled = e.scene.mesh.indices.len() / 3
+    }
+    let geometry = std.perf.now_ns()
+    if e.mode == .Shaded { draw_scene(mut e.buffer, e.scene.texture, false, e.settings.serial, e.batches) }
+    else { draw_scene(mut e.buffer, Texture.empty(), e.mode == .Wireframe, e.settings.serial, e.batches) }
+    let drawn = std.perf.now_ns()
+    e.stats = e.buffer.stats
+    let v = view_for(e)
+    resolve(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve, e.settings)
+    Timings {
+        reflection: reflected - selected, setup: (selected - start) + (geometry - reflected)
+        raster: drawn - geometry, resolve: std.perf.now_ns() - drawn
+    }
+}
+
+/// Render exactly one frame. The camera and scene are independent of any desktop surface.
+pub fn render(mut e: Engine) needs { std.tasks.Tasks } {
+    let _ = render_frame(mut e)
+}
+
+pub fn capture(e: Engine, path: str) needs { std.sys.Fs } fails { Error } {
+    write_png(e.frame, path)?
+}

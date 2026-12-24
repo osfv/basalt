@@ -1,0 +1,60 @@
+namespace basalt.terrain
+
+@inline
+priv fn transfer(mut delta: Vec<f32>, from: u64, to: u64, drop: f32, limit: f32, rate: f32) {
+    let excess = drop.abs() - limit
+    if excess > 0.0 {
+        let amount = if drop > 0.0 { excess * rate } else { -excess * rate }
+        delta[from] -= amount
+        delta[to] += amount
+    }
+}
+
+// Evaluate each edge once against a frozen surface. Equal and opposite
+// transfers conserve mass and avoid a preferred traversal direction.
+// The last pass has a zero threshold, giving a scaled 3x3 Gaussian blur.
+priv fn weather(mut heights: Vec<f32>, c: Config, dx: f32, dz: f32) {
+    if c.erosion == 0 && c.smoothing == 0.0 { return }
+    let w = c.width
+    let diagonals = (dx * dx + dz * dz).sqrt()
+    let talus: f32 = match c.preset {
+        .Alpine => 1.15,
+        .Volcanic => 0.78,
+        .Coastal => 0.96,
+        .Highlands => 0.55,
+        .Badlands => 1.35,
+    }
+    let delta = Vec.filled<f32>(heights.len(), 0.0)
+    for pass in 0..=c.erosion {
+        let blur = pass == c.erosion
+        if blur && c.smoothing == 0.0 { break }
+        let rate: f32 = if blur { c.smoothing * 0.125 } else { 0.10 }
+        let slope: f32 = if blur { 0.0 } else { talus }
+        let tx = slope * dx
+        let tz = slope * dz
+        let td = slope * diagonals
+        for row in 0..c.height {
+            for col in 0..w {
+                let i = row * w + col
+                let h = heights[i]
+                if col + 1 < w {
+                    transfer(mut delta, i, i + 1, h - heights[i + 1], tx, rate)
+                }
+                if row + 1 < c.height {
+                    let j = i + w
+                    transfer(mut delta, i, j, h - heights[j], tz, rate)
+                    if col > 0 {
+                        transfer(mut delta, i, j - 1, h - heights[j - 1], td, rate * 0.5)
+                    }
+                    if col + 1 < w {
+                        transfer(mut delta, i, j + 1, h - heights[j + 1], td, rate * 0.5)
+                    }
+                }
+            }
+        }
+        for i in 0..heights.len() {
+            heights[i] += delta[i]
+            delta[i] = 0.0
+        }
+    }
+}

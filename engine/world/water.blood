@@ -1,0 +1,100 @@
+namespace basalt
+
+// Read the bed directly below a surface point. Measuring to the first
+// submerged triangle along the view ray would show the silhouette of each
+// underwater ridge as a false hard edge in the middle of the water.
+priv fn column_depth(scene: Scene, p: Vec3, ray_depth: f32) -> f32 {
+    let b = scene.bounds
+    let d = (b.lo.x - p.x).max(p.x - b.hi.x).max((b.lo.z - p.z).max(p.z - b.hi.z))
+    if d >= 0.02 * scene.extent { return ray_depth }
+    let depth = (scene.sea - scene.ground(p.x, p.z)).max(0.0)
+    if d <= 0.0 { return depth }
+    depth.lerp(ray_depth.min(0.04 * scene.extent), ramp(0.0, 0.02 * scene.extent, d))
+}
+
+// March over the static height grid in world space. A reflected mountain
+// can be behind the viewer or outside its frustum. Refine the first crossing
+// before looking up irradiance and applying haze along the reflected segment.
+priv fn reflect_ground(scene: Scene, v: View, p: Vec3, ray: Vec3) -> Option<Vec3> {
+    let b = scene.bounds
+    if p.x < b.lo.x || p.x > b.hi.x || p.z < b.lo.z || p.z > b.hi.z { return .None }
+    let margin = scene.grid.border
+    let stride = scene.grid.width
+    let last_x = (stride - 2 * margin - 1).to_f32()
+    let last_z = (scene.grid.height - 2 * margin - 1).to_f32()
+    let sx = last_x / (b.hi.x - b.lo.x)
+    let sz = last_z / (b.hi.z - b.lo.z)
+    let x = (p.x - b.lo.x) * sx
+    let z = (p.z - b.lo.z) * sz
+    let dx = ray.x * sx
+    let dz = ray.z * sz
+    let dy = ray.y.max(0.005)
+    let step = 0.0015 * scene.extent
+    let d = step
+    let lo: f32 = 0.0
+    for _i in 0..15u64 {
+        let u = x + d * dx
+        let w = z + d * dz
+        let y = scene.sea + d * dy
+        if u < 0.0 || u > last_x || w < 0.0 || w > last_z || y > b.hi.y { return .None }
+        let i = (margin + (w + 0.5).to_u64()) * stride + margin + (u + 0.5).to_u64()
+        if scene.mesh.vertices[i].position.y > y {
+            for _j in 0..4u64 {
+                let mid = 0.5 * (lo + d)
+                if bed_at(scene, x + dx * mid, z + dz * mid, false) >= scene.sea + mid * dy {
+                    d = mid
+                } else { lo = mid }
+            }
+            let a = scene.mesh.vertices[margin * stride + margin].uv
+            let last = (scene.grid.height - margin - 1) * stride + stride - margin - 1
+            let corner = scene.mesh.vertices[last].uv
+            let uv = v2(mix(a.x, corner.x, (x + dx * d) / last_x), mix(a.y, corner.y, (z + dz * d) / last_z))
+            let light = scene.texture.sample(uv)
+            return .Some(scatter(v, light, ray, d, scene.sea + d * dy))
+        }
+        lo = d
+        step *= 1.53
+        d += step
+    }
+    .None
+}
+
+@inline(always)
+priv fn waves(p: Vec3, v: View, width: f32, maps: Patterns) -> (Vec3, f32, f32) {
+    let uv = v2(p.x * v.inv_size, p.z * v.inv_size)
+    // A pixel spans a long strip of water at grazing angles. Fade the
+    // short waves first so a distant shoreline cannot shimmer through sky.
+    let wave = field(maps.wind, uv.x * 8.2 + uv.y, uv.y * 18.4) * (1.0 - 0.92 * ramp(0.001, 0.011, width))
+    let swell = field(maps.wind, uv.x * 2.3 - uv.y, uv.y * 5.7 + 0.53 * uv.x) * (1.0 - 0.86 * ramp(0.002, 0.02, width))
+    let slope = v3(wave * 0.024, 1.0, swell * 0.020 + wave * 0.029)
+    (slope.scale(1.0 / slope.length()), wave, swell)
+}
+
+@inline(always)
+priv fn lake(scene: Scene, image: Reflection, v: View, dir: Vec3, p: Vec3, ray_depth: f32, maps: Patterns) -> Vec3 {
+    let depth = column_depth(scene, p, ray_depth) * v.inv_size
+    let width = (v.eye.y - v.sea) * v.pixel_scale / (dir.y * dir.y).max(0.0000001)
+    let (n, wave, swell) = waves(p, v, width, maps)
+    let cos_i = saturate(-dir.dot(n))
+    let reflected = dir.add(n.scale(2.0 * cos_i))
+    let fresnel = 0.034 + 0.92 * fourth(1.0 - cos_i)
+    let shallow = v3(0.046, 0.241, 0.175)
+    let deep = v3(0.010, 0.089, 0.077)
+    let absorption = ramp(0.0, 0.0052, depth)
+    let water = shallow.lerp(deep, absorption).mul(v.light.ambient.scale(2.0 + 0.28 * swell))
+    let foam = (1.0 - ramp(0.0, 0.00027, depth)) * (0.046 + 0.036 * wave)
+    // Limit distortion near either bank. Otherwise a tilted normal can
+    // sample sky from under the reflected shoreline.
+    let room = depth.min(ray_depth * v.inv_size)
+    let strength = ramp(0.0, 0.0031, room) * (0.36 + 0.37 * ramp(0.0, 0.19, -dir.y))
+    let ray = v3(dir.x, -dir.y, dir.z).lerp(reflected, strength)
+    // A downward-tilted lookup must still reach the water before the
+    // terrain on the far bank. Its visible submerged depth bounds the shift.
+    if ray.y < -dir.y {
+        let height = v.eye.y - v.sea
+        let travel = 0.26 * ray_depth.min(scene.extent)
+        ray.y = ray.y.max(-dir.y * height / (height + travel))
+    }
+    let reflection = reflected_color(image, scene, v, p, ray, reflected, maps)
+    water.lerp(reflection, fresnel).lerp(v.light.horizon, foam)
+}

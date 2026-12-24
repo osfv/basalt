@@ -1,0 +1,80 @@
+namespace basalt.terrain
+
+// Unit-spaced equilateral lattice. Each vertex contributes inside a disc
+// whose radius equals the altitude, so it fades to zero at the opposite edge.
+priv const ALTITUDE: f32 = 0.8660254
+priv const COSINE: [f32; 16] = [
+    1.0, 0.9238795, 0.7071068, 0.3826834,
+    0.0, -0.3826834, -0.7071068, -0.9238795,
+    -1.0, -0.9238795, -0.7071068, -0.3826834,
+    0.0, 0.3826834, 0.7071068, 0.9238795,
+]
+
+// The hash is a counter, never a stream. Any row can be sampled first.
+@inline(always) @overflow(wrap)
+priv fn gradient(key: u64, x: f32, z: f32) -> f32 {
+    let h = (key ^ (key >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    let i = h >> 60
+    let dot = x * COSINE[i] + z * COSINE[(i + 12) & 15]
+    let r = 1.0 - (x * x + z * z) * (4.0 / 3.0)
+    let w = if r > 0.0 { r * r } else { 0.0 }
+    w * w * dot
+}
+
+@inline @overflow(wrap)
+priv fn sample(seed: u64, x: f32, z: f32) -> f32 {
+    let row = z * (1.0 / ALTITUDE)
+    let col = x - 0.5 * row
+    let j = row.floor()
+    let i = col.floor()
+    let u = col - i
+    let v = row - j
+    let dx = u + 0.5 * v
+    let dz = ALTITUDE * v
+    let a: u64 = 0x9e37_79b9_7f4a_7c15
+    let b: u64 = 0xd1b5_4a32_d192_ed03
+    let key = seed + i.to_i64().to_u64() * a + j.to_i64().to_u64() * b
+    let p = gradient(key + a, dx - 1.0, dz)
+    let q = gradient(key + b, dx - 0.5, dz - ALTITUDE)
+    let r = if u + v < 1.0 {
+        gradient(key, dx, dz)
+    } else {
+        gradient(key + a + b, dx - 1.5, dz - ALTITUDE)
+    }
+    ((p + q + r) * 5.0).clamp(-1.0, 1.0)
+}
+
+/// Signed gradient noise in [-1, 1]. Return zero outside the range where
+/// f32 coordinates still have a fractional part.
+pub fn noise(seed: u64, x: f32, z: f32) -> f32 {
+    if x.abs() < 8388608.0 && z.abs() < 8388608.0 { sample(seed, x, z) } else { 0.0 }
+}
+
+// In a ridged multifractal the previous octave controls how much relief
+// survives at the next scale. Rotation keeps successive octaves off-axis.
+priv fn fractal(c: Config, seed: u64, x: f32, z: f32, octaves: u64, ridged: bool) -> f32 {
+    let u = x
+    let v = z
+    let gain: f32 = 1.0
+    let feedback: f32 = 1.0
+    let sum: f32 = 0.0
+    let weight: f32 = 0.0
+    for octave in 0..octaves {
+        let n = sample(seed ^ octave, u, v)
+        if ridged {
+            let ridge = 1.0 - n.abs()
+            let signal = ridge * ridge * feedback
+            feedback = (2.1 * signal).clamp(0.25, 1.0)
+            sum += gain * signal
+        } else {
+            sum += gain * n
+        }
+        weight += gain
+        gain *= c.persistence
+        let next = (0.8 * u + 0.6 * v) * c.lacunarity
+        v = (0.8 * v - 0.6 * u) * c.lacunarity
+        u = next
+    }
+    sum / weight
+}

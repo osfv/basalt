@@ -1,0 +1,76 @@
+namespace basalt
+
+// The short side of a rectangular survey limits sideways movement. The
+// forward leg still runs along the viewing direction at the scene scale.
+priv fn path_point(scene: Scene, home: Camera, t: f32) -> (Vec3, Vec3) {
+    let phase = std.f32.TAU * (t - t.floor())
+    let delta = 1.0 - phase.cos()
+    let swing = phase.sin()
+    let size = scene.bounds.hi.sub(scene.bounds.lo)
+    let span = if scene.grid.width == 0 { scene.extent } else { size.x.min(size.z) }
+    let side = home.right().scale(swing * span * (0.062 + 0.022 * swing))
+    let forward = home.forward().scale(delta * scene.extent * 0.072)
+    let eye = home.position.add(side).add(forward)
+    eye.y += scene.extent * (delta * 0.014 + 0.005 * swing)
+    (eye, side)
+}
+
+priv fn flight_floor(scene: Scene, eye: Vec3) -> f32 {
+    let floor = sample_ground(scene, eye.x, eye.z, true)
+    if scene.water { floor = floor.max(scene.sea) }
+    floor + scene.extent * 0.013
+}
+
+// Every segment of a cubic B-spline blends four consecutive control
+// heights with positive weights. Raising all four by at least the largest
+// lift in that segment lets the eye climb ahead of sharp ridges.
+priv fn flight_clearance(scene: Scene, home: Camera) -> [f32; 32] {
+    let knots = [0.0f32; 32]
+    if scene.grid.width == 0 { return knots }
+    let probes = std.num.max(4096u64, std.num.max(scene.grid.width, scene.grid.height) * 2)
+    for i in 0..probes {
+        let t = i.to_f32() / probes.to_f32()
+        let (p, _) = path_point(scene, home, t)
+        let lift = flight_floor(scene, p) - p.y
+        if lift <= 0.0 { continue }
+        let segment = i * 32 / probes
+        for j in 0..4u64 {
+            let k = (segment + j) % 32
+            knots[k] = knots[k].max(lift)
+        }
+    }
+    knots
+}
+
+priv fn flight_lift(knots: [f32; 32], t: f32) -> f32 {
+    let x = 32.0 * (t - t.floor())
+    let i = x.to_u64()
+    let u = x - i.to_f32()
+    let v = 1.0 - u
+    let a = v * v * v
+    let b = 4.0 - 6.0 * u * u + 3.0 * u * u * u
+    let c = 4.0 - 6.0 * v * v + 3.0 * v * v * v
+    let d = u * u * u
+    (knots[i % 32] * a + knots[(i + 1) % 32] * b
+        + knots[(i + 2) % 32] * c + knots[(i + 3) % 32] * d) / 6.0
+}
+
+/// A unit interval gives one loop. Sample [0, 1) to avoid a duplicate frame.
+pub fn cinematic(e: Engine, t: f32) -> Camera {
+    let home = e.home
+    let (eye, side) = path_point(e.scene, home, t)
+    if e.grid_width > 0 {
+        let knots = if home == e.scene.home { e.clearance } else { flight_clearance(e.scene, home) }
+        // Keep a direct clearance test for very narrow unsampled peaks.
+        eye.y = (eye.y + flight_lift(knots, t)).max(flight_floor(e.scene, eye))
+    }
+    let horizontal = home.pitch.cos()
+    if eye == home.position || horizontal < 0.00001 {
+        return Camera { position: eye, ..home }
+    }
+    // A fixed target directly below the lens would make the camera spin
+    // around its vertical axis as it crosses the centre of the loop.
+    let follow = mix(1.0, 0.28, ramp(0.0, 0.25, horizontal))
+    let target = home.position.add(home.forward().scale(e.extent * 0.55)).add(side.scale(follow))
+    Camera.aim(eye, target, home.fov)
+}

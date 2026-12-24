@@ -1,0 +1,148 @@
+namespace basalt.imports
+
+priv const PNG_SIGNATURE: u64 = 0x89504e470d0a1a0a
+
+@derive(Copy)
+priv struct Pass {
+    x: u64
+    z: u64
+    dx: u64
+    dz: u64
+}
+
+// Pass zero is the noninterlaced case. Adam7 restarts the previous-row
+// predictor at the beginning of each of the seven reduced images.
+priv const PASSES: [Pass; 8] = [
+    Pass { x: 0, z: 0, dx: 1, dz: 1 },
+    Pass { x: 0, z: 0, dx: 8, dz: 8 },
+    Pass { x: 4, z: 0, dx: 8, dz: 8 },
+    Pass { x: 0, z: 4, dx: 4, dz: 8 },
+    Pass { x: 2, z: 0, dx: 4, dz: 4 },
+    Pass { x: 0, z: 2, dx: 2, dz: 4 },
+    Pass { x: 1, z: 0, dx: 2, dz: 2 },
+    Pass { x: 0, z: 1, dx: 1, dz: 2 },
+]
+
+priv fn pass_length(n: u64, start: u64, step: u64) -> u64 {
+    if n <= start { 0 } else { 1 + (n - 1 - start) / step }
+}
+
+priv fn paeth(left: u8, up: u8, corner: u8) -> u8 {
+    let a = up.to_i32() - corner.to_i32()
+    let b = left.to_i32() - corner.to_i32()
+    let c = (a + b).abs()
+    if a.abs() <= b.abs() && a.abs() <= c { left } else if b.abs() <= c { up } else { corner }
+}
+
+priv fn unfilter(mut raw: Vec<u8>, at: u64, bytes: u64, bpp: u64, first: bool) fails { basalt.Error } {
+    let filter = raw[at]
+    if filter > 4 { fail invalid("unknown PNG row filter $filter") }
+    if filter == 0 { return }
+    for i in 0..bytes {
+        let p = at + 1 + i
+        let a: u8 = if i < bpp { 0 } else { raw[p - bpp] }
+        let b: u8 = if first { 0 } else { raw[p - bytes - 1] }
+        let predictor = match filter {
+            1 => a,
+            2 => b,
+            3 => ((a.to_u16() + b.to_u16()) / 2).to_u8(),
+            _ => paeth(a, b, if first || i < bpp { 0 } else { raw[p - bytes - 1 - bpp] }),
+        }
+        raw[p] = raw[p].wrapping_add(predictor)
+    }
+}
+
+priv fn scanlines(
+    compressed: [u8], width: u64, height: u64, bpp: u64, interlaced: bool,
+) -> Samples fails { basalt.Error } {
+    let start: u64 = if interlaced { 1 } else { 0 }
+    let end: u64 = if interlaced { 8 } else { 1 }
+    let expected: u64 = 0
+    for i in start..end {
+        let pass = PASSES[i]
+        let w = pass_length(width, pass.x, pass.dx)
+        let h = pass_length(height, pass.z, pass.dz)
+        if w != 0 { expected += (1 + w * bpp) * h }
+    }
+    let raw = std.compress.deflate.inflate_into_exact(
+        compressed, expected, std.compress.deflate.DEFAULT_MAX_BLOCKS,
+    ) catch { err => fail invalid("invalid PNG data stream ($err)") }
+    let values = Vec.filled<f32>(width * height, 0.0)
+    let at: u64 = 0
+    for i in start..end {
+        let pass = PASSES[i]
+        let w = pass_length(width, pass.x, pass.dx)
+        let h = pass_length(height, pass.z, pass.dz)
+        if w == 0 { continue }
+        for row in 0..h {
+            unfilter(mut raw, at, w * bpp, bpp, row == 0)?
+            let dst = (pass.z + row * pass.dz) * width + pass.x
+            for col in 0..w {
+                let p = at + 1 + col * bpp
+                values[dst + col * pass.dx] = if bpp == 1 {
+                    raw[p].to_f32()
+                } else {
+                    std.bytes.load_u16_be(raw, p).to_f32()
+                }
+            }
+            at += 1 + w * bpp
+        }
+    }
+    Samples { width, height, divisor: if bpp == 1 { 255.0 } else { 65535.0 }, values }
+}
+
+// The image package's RGBA8 path drops or saturates the low byte. Height
+// samples are linear data. Color conversion and display gamma do not apply.
+priv fn png_samples(data: [u8]) -> Samples fails { basalt.Error } {
+    if data.len() < 33 || std.bytes.load_u64_be(data, 0) != PNG_SIGNATURE {
+        fail invalid("missing PNG signature or header")
+    }
+    let width: u64 = 0
+    let height: u64 = 0
+    let bpp: u64 = 0
+    let interlaced = false
+    let compressed: Vec<u8> = []
+    let saw_data = false
+    let closed = false
+    let at: u64 = 8
+    while data.len() - at >= 12 {
+        let n = std.bytes.load_u32_be(data, at).to_u64()
+        if n > data.len() - at - 12 { fail invalid("truncated PNG chunk at byte $at") }
+        let tag = data[at + 4..at + 8]
+        let end = at + 8 + n
+        if std.hash.crc32(data[at + 4..end]) != std.bytes.load_u32_be(data, end) {
+            fail invalid("PNG checksum mismatch at byte $at")
+        }
+        if at == 8 {
+            if !tag.eq("IHDR") || n != 13 { fail invalid("invalid PNG header") }
+            width = std.bytes.load_u32_be(data, 16).to_u64()
+            height = std.bytes.load_u32_be(data, 20).to_u64()
+            validate_size(width, height)?
+            if data[25] != 0 || (data[24] != 8 && data[24] != 16) {
+                fail invalid("expected an 8-bit or 16-bit grayscale PNG")
+            }
+            if data[26] != 0 || data[27] != 0 || data[28] > 1 {
+                fail invalid("unsupported PNG compression, filter or interlace method")
+            }
+            bpp = data[24].to_u64() / 8
+            interlaced = data[28] == 1
+        } else if tag.eq("IDAT") {
+            if closed { fail invalid("PNG IDAT chunks must be consecutive") }
+            saw_data = true
+            compressed.push_bytes(data[at + 8..end])
+        } else if tag.eq("IEND") {
+            if !saw_data || n != 0 || end + 4 != data.len() { fail invalid("invalid PNG ending") }
+            return scanlines(compressed, width, height, bpp, interlaced)?
+        } else {
+            for c in tag {
+                if !std.text.is_ascii_alpha(c) { fail invalid("invalid PNG chunk type") }
+            }
+            if std.text.is_ascii_upper(tag[0]) || !std.text.is_ascii_upper(tag[2]) {
+                fail invalid("unexpected PNG chunk at byte $at")
+            }
+            closed = saw_data
+        }
+        at = end + 4
+    }
+    fail invalid("PNG is missing a complete IEND chunk")
+}

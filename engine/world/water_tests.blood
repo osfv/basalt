@@ -1,0 +1,243 @@
+namespace basalt
+
+test "lake absorption depends on the local bed and reflection sees terrain behind the camera" {
+    provide { std.tasks.PoolTasks } {
+        let heights = Vec.filled<f32>(9 * 9, -1.0)
+        for z in 6..9u64 {
+            for x in 0..9u64 { heights[z * 9 + x] = 2.0 }
+        }
+        let h = Heightfield { width: 9, height: 9, dx: 1.0, dz: 1.0, sea: 0.0, heights }
+        let options = Settings {}
+        let scene = height_scene(h, options, .None)?
+        let e = engine(move scene, options, 32, 32)
+        e.camera = Camera { position: v3(0.0, 0.1, 0.0) }
+        let view = view_for(e)
+        let origin = Vec3 {}
+        assert column_depth(e.scene, origin, 0.1) == 1.0
+        assert column_depth(e.scene, origin, 50.0) == 1.0
+        let hit = reflect_ground(e.scene, view, origin, v3(0.0, 0.12, 1.0).normalize())
+        let miss = reflect_ground(e.scene, view, origin, v3(0.0, 0.12, -1.0).normalize())
+        assert hit.is_some() && miss.is_none()
+        assert (hit ?? Vec3 {}).finite()
+    }
+}
+
+test "periodic field is bilinear at centres and both sides of the wrap" {
+    let n = PATTERN_SIDE
+    let scale = 1.0 / n.to_f32()
+    let values = Vec.filled<f32>(n * n, 0.0)
+    values[0] = 1.0
+    values[n - 1] = -1.0
+    values[n * n - 1] = 0.5
+    assert field(values, 0.5 * scale, 0.5 * scale) == 1.0
+    assert field(values, -0.5 * scale, 0.5 * scale) == -1.0
+    assert field(values, 0.0, 0.0) == 0.125
+    assert field(values, -1.0, 1.0) == field(values, 0.0, 0.0)
+    assert field(values, 0.01 * scale, 0.5 * scale) < 0.021
+}
+
+test "the reflection pass clips the submerged bed and skips dry and diagnostic views" {
+    provide { std.tasks.PoolTasks } {
+        let heights = Vec.filled<f32>(17 * 17, -0.5)
+        for i in 0..(5u64 * 17) { heights[i] = 2.0 }
+        let h = Heightfield { width: 17, height: 17, dx: 1.0, dz: 1.0, sea: 0.0, heights }
+        let s = height_scene(h, Settings {}, .None)?
+        let e = engine(move s, Settings {}, 183, 99)
+        e.camera = Camera { position: v3(0.0, 1.0, 3.0), pitch: -0.25 }
+        render(mut e)
+        assert e.mirror.active && e.mirror.buffer.stats.visible > 0
+        let middle = e.mirror.buffer.samples[16 * 61 + 30]
+        assert middle.depth > 0.0 && middle.depth < 0.2
+        let view = e.frame.pixels.clone()
+        e.settings.serial = true
+        render(mut e)
+        assert e.frame.pixels == view
+        e.mode = .Depth
+        render(mut e)
+        assert !e.mirror.active
+        e.mode = .Shaded
+        e.camera.pitch = 1.0
+        render(mut e)
+        assert !e.mirror.active
+        e.camera.pitch = -0.25
+        e.scene.water = false
+        render(mut e)
+        assert !e.mirror.active && e.frame.pixels != view
+    }
+}
+
+test "a submerged camera sees attenuated water even when it flies through the lakebed" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 9, height: 9, dx: 100.0, dz: 100.0, sea: 15.0
+            heights: Vec.filled<f32>(81, -20.0)
+        }
+        let s = height_scene(h, Settings {}, .None)?
+        let e = engine(move s, Settings {}, 81, 45)
+        e.camera = Camera { position: v3(0.0, -250.0, 0.0), pitch: -0.65 }
+        render(mut e)
+        let deep = unpack(e.frame.pixels[22 * 81 + 40])
+        assert deep.z > deep.x && deep.z < 0.45
+        assert e.camera.position.y == -250.0
+        e.camera.position.y = -2.0
+        render(mut e)
+        let wet = e.frame.pixels.clone()
+        e.settings.serial = true
+        render(mut e)
+        assert e.frame.pixels == wet
+        e.scene.water = false
+        render(mut e)
+        assert e.frame.pixels != wet
+    }
+}
+
+test "looking up underwater shows the surface but leaves debug views unmodified" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 9, height: 9, dx: 100.0, dz: 100.0, sea: 0.0
+            heights: Vec.filled<f32>(81, -60.0)
+        }
+        let s = height_scene(h, Settings {}, .None)?
+        let e = engine(move s, Settings {}, 99, 65)
+        e.camera = Camera { position: v3(0.0, -10.0, 0.0), pitch: std.f32.HALF_PI, fov: 110.0 }
+        render(mut e)
+        assert e.mirror.active && e.mirror.buffer.stats.visible > 0
+        let up = e.frame.pixels[32 * 99 + 49]
+        assert up != e.frame.pixels[0]
+        e.camera.position.y = -300.0
+        render(mut e)
+        assert unpack(up).length() > unpack(e.frame.pixels[32 * 99 + 49]).length()
+        e.camera.pitch = -1.0
+        e.camera.position.y = -10.0
+        e.mode = .Depth
+        render(mut e)
+        let diagnostic = e.frame.pixels.clone()
+        assert !e.mirror.active
+        e.scene.water = false
+        render(mut e)
+        assert e.frame.pixels == diagnostic
+    }
+}
+
+test "submerged terrain occludes the surface from either side without restricting the eye" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 9, height: 9, dx: 120.0, dz: 120.0, sea: 0.0
+            heights: Vec.filled<f32>(81, -50.0)
+        }
+        let scene = height_scene(h, Settings {}, .None)?
+        let e = engine(move scene, Settings {}, 63, 45)
+        for side in [1.0f32, -1.0] {
+            e.camera = Camera { position: v3(0.0, -50.0 + side * 8.0, 0.0), pitch: -side * std.f32.HALF_PI }
+            e.settings.serial = false
+            render(mut e)
+            let reference = e.frame.pixels.clone()
+            for s in e.buffer.samples { assert (s.depth - 0.125).abs() < 0.0001 }
+            e.settings.serial = true
+            render(mut e)
+            assert e.frame.pixels == reference && e.camera.position.y == -50.0 + side * 8.0
+        }
+        e.camera = e.home
+        render(mut e)
+        assert e.buffer.cull_backfaces
+    }
+}
+
+test "open water has smooth angular falloff through a complete turn" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 2, height: 2, dx: 12000.0, dz: 12000.0, sea: 0.0
+            heights: Vec.filled<f32>(4, -500.0)
+        }
+        let scene = height_scene(h, Settings {}, .None)?
+        let e = engine(move scene, Settings {}, 61, 43)
+        e.camera = Camera { position: v3(144.0, -80.0, 4632.0) }
+        let v = view_for(e)
+        let previous = Vec3 {}
+        for i in 0..=360u64 {
+            let dir = Camera { yaw: i.to_f32() * (std.f32.PI / 180.0), ..e.camera }.forward()
+            let c = underwater(e.scene, e.mirror, v, dir, Vec3 {}, std.f32.INFINITY, e.maps)
+            assert c.finite() && c.z > c.x
+            if i != 0 { assert c.sub(previous).length() < 0.003 }
+            previous = c
+        }
+    }
+}
+
+test "the mirror clips the same refined shoreline as the main view" {
+    provide { std.tasks.PoolTasks } {
+        let heights = Vec.filled<f32>(33 * 33, -2.0)
+        for i in 0..33u64 { heights[i * 34] = 1.0 }
+        let h = Heightfield { width: 33, height: 33, dx: 1.0, dz: 1.0, sea: 0.0, heights }
+        let scene = height_scene(h, Settings {}, .None)?
+        scene.grid.detail = Refinement { cell: 1.0, seed: 7 }
+        let e = engine(move scene, Settings {}, 360, 360)
+        let reference = Raster.new(e.mirror.buffer.width, e.mirror.buffer.height)
+        for y in [0.7f32, -0.7] {
+            e.camera = Camera.aim(v3(0.5, y, 1.5), v3(0.5, 0.0, 0.5), 60.0)
+            render(mut e)
+            assert e.mirror.active && e.scene.grid.chunks[0].refine
+            reference.begin()
+            submit_grid(mut reference, e.scene.mesh.vertices, e.scene.grid, e.mirror.matrix, .Shaded)
+            reference.draw(e.scene.texture, false)
+            assert reference.stats.visible > 0
+            for i in 0..reference.samples.len() {
+                assert reference.samples[i].depth == e.mirror.buffer.samples[i].depth
+            }
+        }
+    }
+}
+
+test "water meets a sloping bank without a strip of deep water at contact" {
+    provide { std.tasks.PoolTasks } {
+        let heights = Vec.filled<f32>(33 * 33, 0.0)
+        for i in 0..heights.len() { heights[i] = 8.0 - 0.5 * (i / 33).to_f32() }
+        let h = Heightfield { width: 33, height: 33, dx: 1.0, dz: 1.0, sea: 0.0, heights }
+        let options = Settings { time: .Noon }
+        let scene = height_scene(h, options, .None)?
+        let e = engine(move scene, options, 480, 270)
+        e.camera = Camera.aim(v3(0.0, -2.0, 10.0), Vec3 {}, 40.0)
+        render(mut e)
+        let v = view_for(e)
+        let ray = e.camera.forward()
+        let distance = -v.eye.y / ray.y
+        let stone = v3(0.38, 0.43, 0.41)
+        let bank = underwater(e.scene, e.mirror, v, ray, stone, distance - 0.0001, e.maps)
+        let reflection = underwater(e.scene, e.mirror, v, ray, stone, distance + 0.0001, e.maps)
+        assert bank.sub(reflection).length() < 0.01
+        let open = underwater(e.scene, e.mirror, v, ray, stone, std.f32.INFINITY, e.maps)
+        assert open.finite() && open.sub(bank).length() > 0.01
+    }
+}
+
+test "a flat surface refracts the sky only inside the underwater critical angle" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 3, height: 3, dx: 500.0, dz: 500.0, sea: 0.0
+            heights: Vec.filled<f32>(9, -60.0)
+        }
+        let s = height_scene(h, Settings {}, .None)?
+        let color = v3(0.7, 0.3, 0.6)
+        for t in mut s.texture.texels { t = color }
+        let e = engine(move s, Settings {}, 123, 123)
+        e.camera = Camera { position: v3(0.0, -6.0, 0.0), pitch: std.f32.HALF_PI, fov: 120.0 }
+        for f in mut e.maps.wind { f = 0.0 }
+        render(mut e)
+        let v = view_for(e)
+        let veil = v3(0.1, 0.2, 0.3)
+        // The critical angle from vertical is asin(3/4), about 48.59 degrees.
+        for degrees in [0.0f32, 27.0, 46.0, 48.58, 48.60, 53.0, 57.0] {
+            let a = degrees * std.f32.PI / 180.0
+            let dir = v3(a.sin(), a.cos(), 0.0)
+            let distance = 6.0 / dir.y
+            let bed = bottom_reflection(e.mirror, v3(dir.x, -dir.y, 0.0), distance, veil)
+            let expected = water_path(color.mul(v3(0.52, 1.4, 1.6)), veil, 60.0 / dir.y + 60.0)
+            assert bed.sub(expected).length() < 0.0001
+            let light = underside(e.scene, e.mirror, v, dir, distance, 1.0, veil, e.maps)
+            let delta = light.sub(bed.scale(0.79).add(veil.scale(0.15))).length()
+            assert light.finite()
+            if degrees >= 48.58 { assert delta < 0.0001 }
+            else { assert delta > 0.01 }
+        }
+    }
+}

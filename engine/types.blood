@@ -1,0 +1,81 @@
+namespace basalt
+
+pub struct Error {
+    pub message: str
+}
+
+@derive(Copy, Eq)
+pub struct Vec2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct Vec3 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct Vec4 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub w: f32 = 0.0
+}
+
+/// Absolute elevations in metres. Rows increase towards +Z, columns towards +X.
+pub struct Heightfield {
+    pub width: u64
+    pub height: u64
+    pub dx: f32
+    pub dz: f32
+    pub sea: f32
+    pub heights: Vec<f32>
+}
+
+@derive(Copy)
+pub struct Vertex {
+    pub position: Vec3
+    pub normal: Vec3
+    pub uv: Vec2
+    pub color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+/// Counterclockwise triangles. Every three consecutive indices form one face.
+pub struct Mesh {
+    pub vertices: Vec<Vertex>
+    pub indices: Vec<u32>
+}
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Shaded
+    Wireframe
+    Normals
+    Depth
+    Elevation
+}
+
+@derive(Copy, Eq)
+pub struct Camera {
+    pub position: Vec3
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub fov: f32 = 40.0
+}
+
+@derive(Copy)
+pub struct Stats {
+    pub visible: u64 = 0
+    pub culled: u64 = 0
+    pub lod: u64 = 0
+}
+
+/// Top-down DIB storage. Each word is 0x00RRGGBB on a little-endian host.
+pub struct Frame {
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u32>
+}

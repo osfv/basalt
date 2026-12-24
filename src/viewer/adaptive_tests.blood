@@ -1,0 +1,114 @@
+namespace basalt_cli.viewer
+
+test "adaptive rendering is opt-in and ignores isolated stalls" {
+    let fixed = Adaptive { enabled: false }
+    let a = Adaptive { enabled: true }
+    for i in 0..180 {
+        assert render_size(mut fixed, 1920, 1080, true, false, 0.09) == (1920, 1080)
+        let dt: f32 = if i == 8 { 0.30 } else { 0.029 }
+        assert render_size(mut a, 1280, 720, true, false, dt) == (1280, 720)
+    }
+}
+
+test "heavy frames reduce in bounded steps and stable timings do not resize" {
+    let a = Adaptive { enabled: true }
+    for _ in 0..60 {
+        let before = a.level
+        let (w, h) = render_size(mut a, 1920, 1080, true, false, 0.065)
+        assert before >= a.level && before - a.level <= 2
+        assert w >= 960 && w <= 1920 && h >= 540 && h <= 1080
+    }
+    assert a.level == HALF_SCALE
+    for i in 0..180 {
+        let dt: f32 = if i % 2 == 0 { 0.031 } else { 0.034 }
+        assert render_size(mut a, 1920, 1080, true, false, dt) == (960, 540)
+    }
+    assert render_size(mut a, 1, 1, true, false, 0.032) == (1, 1)
+}
+
+test "recovery requires sustained headroom and increases only one step at a time" {
+    let a = Adaptive { enabled: true, level: HALF_SCALE }
+    for _ in 0..30 {
+        assert render_size(mut a, 1280, 720, true, false, 0.02) == (640, 360)
+    }
+    for _ in 0..420 {
+        let before = a.level
+        let _ = render_size(mut a, 1280, 720, true, false, 0.02)
+        assert a.level >= before && a.level - before <= 1
+    }
+    assert a.level == FULL_SCALE
+}
+
+test "short movement gaps preserve the viewport but settling or resuming restores full detail" {
+    let a = Adaptive { enabled: true, level: HALF_SCALE }
+    assert render_size(mut a, 961, 541, false, false, 0.1) == (481, 271)
+    assert render_size(mut a, 961, 541, true, false, 0.02) == (481, 271)
+    assert render_size(mut a, 961, 541, false, false, 0.17) == (481, 271)
+    assert render_size(mut a, 961, 541, false, false, 0.09) == (961, 541)
+    a = Adaptive { enabled: true, level: HALF_SCALE }
+    assert render_size(mut a, 1280, 720, true, true, 3600.0) == (1280, 720)
+    assert a.frames == 0 && !a.measuring
+    assert render_size(mut a, 1280, 720, true, false, 0.30) == (1280, 720)
+    assert a.frames == 0
+}
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn steady_flight(mut engine: basalt.Engine, mut session: Session, mut scale: Adaptive) {
+    for _ in 0..90 {
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.031, true)
+    }
+}
+
+test "a steady adaptive view reuses buffers and screenshots restore the size cap" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false) }
+        let scale = Adaptive { enabled: true }
+        key_event(mut session.input, 'W', true)
+        for _ in 0..20 {
+            update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.07, true)
+            if scale.level < FULL_SCALE { break }
+        }
+        assert scale.level == 14 && engine.frame.width == 70
+        let previous = engine.frame.width
+        steady_flight(mut engine, mut session, mut scale)
+        assert engine.frame.width == previous
+        shortcut(mut session, mut engine, 'P')
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.03, true)
+        assert engine.frame.width == 80 && engine.frame.height == 45
+        assert scale.level == FULL_SCALE
+        basalt.render(mut engine)
+        assert engine.frame.pixels.len() == 3600
+    }
+}
+
+test "a long pause never advances the cinematic path or lowers resumed resolution" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, true), reset_time: false }
+        let scale = Adaptive { enabled: true, level: HALF_SCALE, measuring: true }
+        session.nav.phase = 0.35
+        let prior = engine.camera.position
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 100.0, false)
+        assert session.reset_time && scale.level == FULL_SCALE
+        assert engine.camera.position == prior
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 200.0, true)
+        assert !session.reset_time && session.nav.phase == 0.35
+        assert scale.level == FULL_SCALE && scale.frames == 0
+    }
+}
+
+test "cinematic frames match elapsed time and resume on the last rendered pose" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, true) }
+        let scale = Adaptive { enabled: false }
+        update_view(mut engine, mut session, mut scale, (80, 45), 2.0, 0.1, true)
+        let home = engine.camera.position
+        update_view(mut engine, mut session, mut scale, (80, 45), 2.0, 0.2, true)
+        let before = engine.camera
+        assert before.position != home && before.position == basalt.cinematic(engine, 0.1).position
+        update_view(mut engine, mut session, mut scale, (80, 45), 2.0, 15.0, false)
+        update_view(mut engine, mut session, mut scale, (80, 45), 2.0, 30.0, true)
+        assert engine.camera.position == before.position && engine.camera.yaw == before.yaw
+    }
+}

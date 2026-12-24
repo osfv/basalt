@@ -1,0 +1,113 @@
+namespace basalt
+
+// The mirrored view uses the same clipper and depth buffer as the main
+// view. Its pixels cover several ripples, so it can be much smaller.
+priv struct Reflection {
+    priv buffer: Raster
+    priv batches: Vec<Raster>
+    priv matrix: Mat4
+    priv active: bool = false
+}
+
+priv fn reflection_target(width: u64, height: u64, quality: Quality, water: bool, count: u64) -> Reflection {
+    let divisor: u64 = match quality { .Ultra => 2, .High => 3, _ => 4 }
+    let w = if water { (width + divisor - 1) / divisor } else { 1u64 }
+    let h = if water { (height + divisor - 1) / divisor } else { 1u64 }
+    let batches = Vec.filled<Raster>(if water { count } else { 0u64 }, staging(w, h))
+    Reflection { buffer: Raster.new(w, h), batches, matrix: Mat4.identity() }
+}
+
+priv fn prepare_terrain(mut r: Raster, mut batches: Vec<Raster>, grid: Grid, vertices: [Vertex],
+    matrix: Mat4, mode: Mode, serial: bool) needs { std.tasks.Tasks }
+{
+    if serial || batches.is_empty() {
+        submit_grid(mut r, vertices, grid, matrix, mode)
+    } else {
+        r.stats = setup_batches(mut batches, vertices, grid, matrix, mode)
+    }
+}
+
+priv fn reflect_scene(mut e: Engine, projection: Mat4) needs { std.tasks.Tasks } {
+    let camera = e.camera
+    let sea = e.scene.sea
+    let side: f32 = if camera.position.y > sea { 1.0 } else { -1.0 }
+    e.mirror.active = e.scene.water && e.mode == .Shaded
+        && side * camera.pitch < camera.fov * (std.f32.PI / 360.0)
+    if !e.mirror.active { return }
+    camera.position.y = sea - (camera.position.y - sea)
+    camera.pitch = -camera.pitch
+    let matrix = projection.mul(camera.view_matrix())
+    // Expand the field a little to give ripples room around the image.
+    matrix.a = matrix.a.scale(0.90)
+    matrix.b = matrix.b.scale(0.90)
+    // Clip the opposite side of the water plane. A submerged viewer sees
+    // the bed reflected from below. The scale keeps the padded frustum
+    // inside clip.z <= clip.w even at steep pitches.
+    let scale = side * 0.5 * (camera.fov * (std.f32.PI / 360.0)).cos()
+    matrix.c = Vec4 { y: scale, w: -sea * scale }
+    e.mirror.matrix = matrix
+    let serial = e.settings.serial
+    if serial { e.mirror.buffer.begin() } else { reset_geometry(mut e.mirror.buffer) }
+    prepare_terrain(mut e.mirror.buffer, mut e.mirror.batches, e.scene.grid, e.scene.mesh.vertices,
+        matrix, .Shaded, serial)
+    draw_scene(mut e.mirror.buffer, e.scene.texture, false, serial, e.mirror.batches)
+}
+
+@inline
+priv fn blend_samples(a: Sample, b: Sample, t: f32) -> Sample {
+    Sample { color: a.color.lerp(b.color, t), depth: mix(a.depth, b.depth, t) }
+}
+
+@inline
+priv fn coverage(s: Sample) -> f32 { if s.depth > 0.0 { 1.0 } else { 0.0 } }
+
+@inline
+priv fn sky_glint(light: Light, reflected: Vec3, maps: Patterns) -> Vec3 {
+    let glint = saturate(reflected.dot(light.sun))
+    let specular = fourth(fourth(fourth(glint)))
+    sky(light, reflected, maps).scale(0.57).add(light.direct.scale(specular * 0.42))
+}
+
+@inline(always)
+priv fn mirror_sample(mirror: Reflection, u: f32, z: f32) -> (Sample, f32) {
+    let width = mirror.buffer.width
+    let height = mirror.buffer.height
+    let x = (u * width.to_f32() - 0.5).clamp(0.0, (width - 1).to_f32())
+    let y = (z * height.to_f32() - 0.5).clamp(0.0, (height - 1).to_f32())
+    let left = x.to_u64()
+    let right = std.num.min(left + 1, width - 1)
+    let row = y.to_u64()
+    let a = row * width
+    let b = std.num.min(row + 1, height - 1) * width
+    let dx = x - left.to_f32()
+    let dy = y - row.to_f32()
+    let s: [Sample] = mirror.buffer.samples
+    let tl = s[a + left]
+    let tr = s[a + right]
+    let bl = s[b + left]
+    let br = s[b + right]
+    let alpha = mix(mix(coverage(tl), coverage(tr), dx), mix(coverage(bl), coverage(br), dx), dy)
+    let sample = blend_samples(blend_samples(tl, tr, dx), blend_samples(bl, br, dx), dy)
+    (sample, alpha)
+}
+
+@inline(always)
+priv fn reflected_color(mirror: Reflection, scene: Scene, v: View, p: Vec3, ray: Vec3, reflected: Vec3, maps: Patterns) -> Vec3 {
+    let m = mirror.matrix
+    let w = m.d.xyz().dot(ray)
+    let u = 0.5 + 0.5 * m.a.xyz().dot(ray) / w
+    let z = 0.5 - 0.5 * m.b.xyz().dot(ray) / w
+    if !mirror.active || w <= 0.0 || u < 0.0 || u > 1.0 || z < 0.0 || z > 1.0 {
+        if reflect_ground(scene, v, p, ray) is .Some(land) { return land.scale(0.88) }
+        return sky_glint(v.light, reflected, maps)
+    }
+    let (sample, alpha) = mirror_sample(mirror, u, z)
+    if alpha <= 0.0001 { return sky_glint(v.light, reflected, maps) }
+    // A sky texel has zero reciprocal depth. Interpolate only the covered
+    // texels or a shoreline will inherit the sky's infinite viewing distance.
+    let length = alpha / (sample.depth * w)
+    let d = (length - p.sub(v.eye).length()).max(0.0)
+    let land = scatter(v, sample.color.scale(1.0 / alpha), ray, d, scene.sea + d * ray.y).scale(0.88)
+    if alpha >= 0.9999 { return land }
+    sky_glint(v.light, reflected, maps).lerp(land, alpha)
+}

@@ -1,0 +1,111 @@
+namespace basalt_cli.viewer
+
+priv fn test_engine() -> basalt.Engine needs { std.tasks.Tasks } fails { basalt.Error } {
+    let terrain = basalt.Heightfield {
+        width: 3, height: 3, dx: 4.0, dz: 4.0, sea: 0.0
+        heights: [1.0, 1.0, 1.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0]
+    }
+    let settings = basalt.Settings {}
+    let scene = basalt.height_scene(terrain, settings, .None)?
+    basalt.engine(move scene, settings, 80, 45)
+}
+
+test "shortcuts change the actual view and motion takes control from the cinematic" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false) }
+        let home = engine.camera
+        shortcut(mut session, mut engine, 'C')
+        advance(mut engine, mut session, 14.0, 0.1)
+        advance(mut engine, mut session, 14.0, 0.1)
+        assert session.nav.rig == .Cinematic
+        assert engine.camera.position != home.position
+        pointer(mut session.input, MousePacket { dx: -42, dy: 17 })
+        advance(mut engine, mut session, 14.0, 0.1)
+        assert session.nav.rig == .Fly
+        shortcut(mut session, mut engine, 'R')
+        assert engine.camera.position == home.position && engine.camera.pitch == home.pitch
+        shortcut(mut session, mut engine, 'O')
+        assert session.nav.rig == .Orbit
+        let expected = [basalt.Mode.Shaded, basalt.Mode.Wireframe, basalt.Mode.Normals, basalt.Mode.Depth, basalt.Mode.Elevation]
+        for i in 0..5 {
+            shortcut(mut session, mut engine, 0x71 + i)
+            assert engine.mode == expected[i]
+            basalt.resize(mut engine, 81 + i, 45)
+            basalt.render(mut engine)
+            assert engine.stats.visible > 0
+            assert engine.frame.pixels.len() == (81 + i) * 45
+        }
+    }
+}
+
+test "screen capture writes the current frame and preserves existing files" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false) }
+        basalt.render(mut engine)
+        shortcut(mut session, mut engine, 'P')
+        assert session.screenshot
+        let original: Vec<u8> = b"existing image"
+        std.sys.Fs.write("basalt-0.png", original)?
+        let path = screenshot(engine)?
+        assert path == "basalt-0-1.png"
+        assert std.sys.Fs.read("basalt-0.png")? == original
+        assert std.sys.Fs.read(path)? == basalt.encode_png(engine.frame)
+    }
+}
+
+@target(os: "windows")
+test "a hidden viewer presents, restores fullscreen and clears stale input on focus loss" {
+    provide { std.tasks.PoolTasks, Win, Gdi } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false) }
+        basalt.render(mut engine)
+        let original = engine.frame.pixels.clone()
+        let window = open(640, 360)?
+        defer close(move window)
+        let handle = window.handle
+        let display = Display {}
+        defer close_display(move display)
+        let client = Rect {}
+        assert Win.client_rect(handle, mut client) != 0
+        present(handle, mut display, engine, client, session.hud, session.nav)?
+        for overlay in [Overlay.Controls, Overlay.Stats] {
+            toggle_overlay(mut session.hud, overlay)
+            present(handle, mut display, engine, client, session.hud, session.nav)?
+            assert display.dc != 0
+            assert engine.frame.pixels == original
+        }
+
+        fullscreen(handle, mut session.saved)?
+        assert Win.get_long(handle, STYLE) & 0x10000000 == 0
+        let full = Rect {}
+        assert Win.client_rect(handle, mut full) != 0
+        assert full.right >= client.right && full.bottom >= client.bottom
+        // GetWindowPlacement reports SW_SHOWNORMAL for a never-shown window.
+        // Restore with SW_HIDE so the test cannot steal focus.
+        let .Some(saved) = session.saved else { fail basalt.Error { message: "Missing fullscreen restore state" } }
+        let hidden = saved
+        hidden.placement.command = 0
+        session.saved = .Some(hidden)
+        fullscreen(handle, mut session.saved)?
+        assert Win.get_long(handle, STYLE) & 0x10000000 == 0
+        let restored = Rect {}
+        assert Win.client_rect(handle, mut restored) != 0
+        assert restored.right == client.right && restored.bottom == client.bottom
+
+        assert poll(handle, mut session, mut engine)?
+        key_event(mut session.input, 'W', true)
+        session.input.look_x = 31.0
+        session.reset_time = false
+        assert Win.post(handle, 0x0008, 0, 0) != 0
+        assert poll(handle, mut session, mut engine)?
+        assert session.reset_time && !controls_camera(session.input)
+        session.reset_time = false
+        assert Win.post(handle, 0x0007, 0, 0) != 0
+        assert poll(handle, mut session, mut engine)?
+        assert session.reset_time && !mouse_active(handle)
+        assert Win.post(handle, 0x0010, 0, 0) != 0
+        assert !poll(handle, mut session, mut engine)?
+    }
+}

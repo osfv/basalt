@@ -1,0 +1,73 @@
+namespace basalt
+
+test "continuous LOD preserves the world UV map and winding under arbitrary levels" {
+    let v = patch_vertices(92, 63)
+    for vertex in mut v {
+        vertex.uv = v2(vertex.position.x * 0.125, vertex.position.z * 0.125)
+    }
+    let g = Grid.new(v, 92, 63, 1.0)
+    let cells: u64 = 0
+    for phase in 0..120u64 {
+        for j in 0..g.chunks.len() {
+            g.chunks[j].step = 1u64 << ((phase * (j + 3) + phase / (j + 1) + j) % 5)
+            let fade = ((phase * 11 + j * 7) % 23).to_f32() / 22.0
+            g.chunks[j].morph = if g.chunks[j].step == 16 { 0.0 } else { fade }
+        }
+        for j in 0..g.chunks.len() {
+            let c = g.chunks[j]
+            let seam = neighbors(g, j)
+            let z = c.z
+            while z < c.end_z {
+                let x = c.x
+                while x < c.end_x {
+                    cells += 1
+                    let i = std.num.min(c.end_x, x + c.step)
+                    let k = std.num.min(c.end_z, z + c.step)
+                    let a = terrain_vertex(v, g.width, c, seam, x, z)
+                    let b = terrain_vertex(v, g.width, c, seam, x, k)
+                    let d = terrain_vertex(v, g.width, c, seam, i, z)
+                    let p = terrain_vertex(v, g.width, c, seam, i, k)
+                    for q in [a, b, d, p] {
+                        assert q.position.x * 0.125 == q.uv.x
+                        assert q.position.z * 0.125 == q.uv.y
+                    }
+                    let diag = p.position.sub(a.position)
+                    assert b.position.sub(a.position).cross(diag).y >= -0.00001
+                    assert diag.cross(d.position.sub(a.position)).y >= -0.00001
+                    x += c.step
+                }
+                z += c.step
+            }
+        }
+    }
+    assert cells >= 120 * g.chunks.len() && g.chunks.len() == 6
+}
+
+test "bilinear samples remain locked to world positions during LOD transitions" {
+    let v = patch_vertices(92, 63)
+    for p in mut v {
+        p.uv = v2(0.25 + 0.5 * p.position.x / 91.0, 0.25 + 0.5 * p.position.z / 62.0)
+    }
+    let tex = Texture { width: 2, height: 2, texels: [
+        Vec3 {}, Vec3 { x: 1.0 }, Vec3 { z: 1.0 }, Vec3 { x: 1.0, z: 1.0 }
+    ] }
+    let g = Grid.new(v, 92, 63, 1.0)
+    let r = Raster.new(137, 97)
+    r.orthographic = true
+    let center = v3(45.5, 0.0, 31.0)
+    let m = orthographic(91.0, 62.0, 0.0, 30.0).mul(look_at(center.add(Vec3 { y: 20.0 }), center, Vec3 { z: -1.0 }))
+    for i in 0..24u64 {
+        for j in 0..g.chunks.len() {
+            g.chunks[j].step = 1u64 << ((i + j) % 5)
+            g.chunks[j].morph = if g.chunks[j].step < 16 { ((i * 3 + j) % 11).to_f32() / 11.0 } else { 0.0 }
+        }
+        r.begin()
+        submit_grid(mut r, v, g, m, .Shaded)
+        r.draw(tex, false)
+        for j in 0..r.samples.len() {
+            let color = r.samples[j].color
+            assert (color.x * r.width.to_f32() - 0.5 - (j % r.width).to_f32()).abs() < 0.0021
+            assert (color.z * r.height.to_f32() - 0.5 - (j / r.width).to_f32()).abs() < 0.0021
+        }
+    }
+}

@@ -1,0 +1,94 @@
+namespace basalt
+
+@inline
+pub fn v2(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
+
+@inline
+pub fn v3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+
+@inline
+pub fn v4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { Vec4 { x, y, z, w } }
+
+@inline(always)
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 { v2(a.x + b.x, a.y + b.y) }
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 { v2(a.x - b.x, a.y - b.y) }
+@inline(always)
+pub fn Vec2.scale(a: Vec2, s: f32) -> Vec2 { v2(a.x * s, a.y * s) }
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }
+pub fn Vec2.cross(a: Vec2, b: Vec2) -> f32 { a.x * b.y - a.y * b.x }
+pub fn Vec2.length(a: Vec2) -> f32 { a.dot(a).sqrt() }
+pub fn Vec2.lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 { a.add(b.sub(a).scale(t)) }
+pub fn Vec2.normalize(a: Vec2) -> Vec2 {
+    let n = v3(a.x, a.y, 0.0).normalize()
+    v2(n.x, n.y)
+}
+
+@inline
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+@inline
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+@inline
+pub fn Vec3.scale(a: Vec3, s: f32) -> Vec3 { v3(a.x * s, a.y * s, a.z * s) }
+
+@inline
+pub fn Vec3.mul(a: Vec3, b: Vec3) -> Vec3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+
+@inline
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+@inline(always)
+pub fn Vec3.length(a: Vec3) -> f32 { a.dot(a).sqrt() }
+
+pub fn Vec3.finite(a: Vec3) -> bool { a.x.is_finite() && a.y.is_finite() && a.z.is_finite() }
+
+/// Rescale only when the squared magnitude overflowed or fell into the subnormal range.
+pub fn Vec3.normalize(a: Vec3) -> Vec3 {
+    let d = a.dot(a)
+    if d.is_finite() && d >= std.f32.MIN_POSITIVE { return a.scale(1.0 / d.sqrt()) }
+    let m = a.x.abs().max(a.y.abs()).max(a.z.abs())
+    if !a.finite() || m == 0.0 { return Vec3 {} }
+    let b = v3(a.x / m, a.y / m, a.z / m)
+    b.scale(1.0 / b.length())
+}
+
+@inline
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 { a.add(b.sub(a).scale(t)) }
+
+@inline
+pub fn Vec3.extend(a: Vec3, w: f32) -> Vec4 { v4(a.x, a.y, a.z, w) }
+
+@inline
+pub fn Vec4.xyz(a: Vec4) -> Vec3 { v3(a.x, a.y, a.z) }
+
+pub fn Vec4.add(a: Vec4, b: Vec4) -> Vec4 { v4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w) }
+pub fn Vec4.sub(a: Vec4, b: Vec4) -> Vec4 { v4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w) }
+pub fn Vec4.scale(a: Vec4, s: f32) -> Vec4 { v4(a.x * s, a.y * s, a.z * s, a.w * s) }
+pub fn Vec4.dot(a: Vec4, b: Vec4) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+pub fn Vec4.length(a: Vec4) -> f32 { a.dot(a).sqrt() }
+pub fn Vec4.lerp(a: Vec4, b: Vec4, t: f32) -> Vec4 { a.add(b.sub(a).scale(t)) }
+pub fn Vec4.finite(a: Vec4) -> bool { a.xyz().finite() && a.w.is_finite() }
+pub fn Vec4.normalize(a: Vec4) -> Vec4 {
+    let m = a.x.abs().max(a.y.abs()).max(a.z.abs()).max(a.w.abs())
+    if !a.finite() || m == 0.0 { return Vec4 {} }
+    let b = v4(a.x / m, a.y / m, a.z / m, a.w / m)
+    b.scale(1.0 / b.length())
+}
+
+/// Return weights in (a, b, c) order. Collinear input has no unique solution.
+pub fn barycentric(a: Vec2, b: Vec2, c: Vec2, p: Vec2) -> Option<Vec3> {
+    let u = b.sub(a)
+    let v = c.sub(a)
+    let q = p.sub(a)
+    let area = u.cross(v)
+    if area == 0.0 || !area.is_finite() { return .None }
+    let y = q.cross(v) / area
+    let z = u.cross(q) / area
+    let weights = v3(1.0 - y - z, y, z)
+    if weights.finite() { .Some(weights) } else { .None }
+}

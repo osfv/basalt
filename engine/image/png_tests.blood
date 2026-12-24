@@ -1,0 +1,43 @@
+namespace basalt
+
+test "PNG roundtrip has top-down RGB pixels, valid CRCs and exact scanline predictors" {
+    let f = Frame { width: 2, height: 2, pixels: [0xff1030, 0x004020, 0x0000ff, 0x0000ff] }
+    let png = encode_png(f)
+    assert png[..8].eq(b"\x89PNG\r\n\x1a\n")
+    assert png[12..16].eq(b"IHDR") && png[24] == 8 && png[25] == 2
+    let size = std.bytes.load_u32_be(png, 33).to_u64()
+    let last = 41 + size
+    assert std.bytes.load_u32_be(png, last) == std.hash.crc32(png[37..last])
+    let row = std.compress.deflate.inflate_zlib(png[41..last], std.compress.deflate.Options { max_out: 14 })?
+    assert row == [1, 255, 16, 48, 1, 48, 240, 1, 0, 0, 255, 0, 0, 0]
+    assert png[png.len() - 8..].eq(b"IEND\xaeB\x60\x82")
+    assert png == encode_png(f)
+}
+
+test "packed color and sRGB transfers preserve all channel values" {
+    let table = transfer_table()
+    for i in 0..256u32 {
+        let word = 0x551100 | i
+        assert pack(unpack(word)) == word
+        let luminance = i.to_f32() / 255.0
+        assert (linear_to_srgb(srgb_to_linear(luminance)) - luminance).abs() < 1e-5
+    }
+    assert display(v3(4.0, -1.0, 0.0), table) == 0xfc0000
+    for i in 0..table.len() {
+        let x = i.to_f32() * (1.0 / 4096.0)
+        let y = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)
+        let c = linear_to_srgb(saturate(y))
+        assert display(v3(x, x, x), table) == pack(v3(c, c, c))
+    }
+}
+
+test "a capture fails safely when another writer has claimed its destination" {
+    provide { std.sys.MemFs } {
+        let frame = Frame { width: 1, height: 1, pixels: [0x345678] }
+        write_png(frame, "first.png")?
+        assert std.sys.Fs.read("first.png")? == encode_png(frame)
+        std.sys.Fs.write("second.png", b"existing")?
+        assert (try write_png(frame, "second.png")).is_err()
+        assert std.sys.Fs.read("second.png")?.eq(b"existing")
+    }
+}

@@ -1,0 +1,163 @@
+namespace basalt
+
+@derive(Copy)
+priv struct Edge {
+    priv value: i64
+    priv step_x: i64
+    priv step_y: i64
+    priv bias: i64
+    priv inv_length: f32
+}
+
+// A one-unit exclusion on the bottom/right edges is exact on our fixed-point grid.
+// Keep the unbiased edge for interpolation, especially on subpixel triangles.
+@inline @overflow(wrap)
+priv fn edge(a: Projected, b: Projected, x: i64, y: i64, wire: bool) -> Edge {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let inclusive = dy < 0 || (dy == 0 && dx > 0)
+    Edge {
+        value: dx * (y - a.y) - dy * (x - a.x)
+        step_x: -dy * SUBPIXEL
+        step_y: dx * SUBPIXEL
+        bias: if inclusive { 0 } else { -1 }
+        inv_length: if wire { (1.0 / 256.0) / (dx * dx + dy * dy).to_f32().sqrt() } else { 0.0 }
+    }
+}
+
+@inline(always)
+priv fn interpolate(a: Projected, b: Projected, c: Projected, u: f32, v: f32, w: f32, texture: Texture) -> Vec3 {
+    let inv = 1.0 / (u * a.q + v * b.q + w * c.q)
+    let color = a.color.scale(u).add(b.color.scale(v)).add(c.color.scale(w)).scale(inv)
+    if texture.width == 0 { return color }
+    let uv = a.uv.scale(u).add(b.uv.scale(v)).add(c.uv.scale(w)).scale(inv)
+    color.mul(texture.sample(uv))
+}
+
+// All pixel offsets and edge increments are bounded by the clipped viewport.
+// The depth test precedes the reciprocal, texture fetch and color interpolation.
+@overflow(wrap)
+priv fn raster_face(mut samples: [Sample], stride: u64, y_base: u64, face: Face, points: [Projected], texture: Texture, wire: bool) {
+    let a = points[face.a.to_u64()]
+    let b = points[face.b.to_u64()]
+    let c = points[face.c.to_u64()]
+    let x = face.x0.to_i64() * SUBPIXEL + HALF_PIXEL
+    let y = face.y0.to_i64() * SUBPIXEL + HALF_PIXEL
+    let ab = edge(a, b, x, y, wire)
+    let bc = edge(b, c, x, y, wire)
+    let ca = edge(c, a, x, y, wire)
+    let row = (face.y0.to_u64() - y_base) * stride
+    for py in face.y0..face.y1 {
+        let ea = bc.value
+        let eb = ca.value
+        let ec = ab.value
+        for px in face.x0..face.x1 {
+            if ((ea + bc.bias) | (eb + ca.bias) | (ec + ab.bias)) >= 0 {
+                let i = row + px.to_u64()
+                let u = ea.to_f32() * face.inv_area
+                let v = eb.to_f32() * face.inv_area
+                let w = ec.to_f32() * face.inv_area
+                let depth = a.depth * u + b.depth * v + c.depth * w
+                if depth > samples[i].depth {
+                    let color = if wire {
+                        let d = ea.to_f32() * bc.inv_length
+                        if face.draw_ca { d = d.min(eb.to_f32() * ca.inv_length) }
+                        if face.draw_ab { d = d.min(ec.to_f32() * ab.inv_length) }
+                        v3(0.046, 0.061, 0.078).lerp(v3(0.72, 0.86, 0.90), 1.0 - ramp(0.0, 0.89, d))
+                    } else { interpolate(a, b, c, u, v, w, texture) }
+                    samples[i] = Sample { depth, color }
+                }
+            }
+            ea += bc.step_x
+            eb += ca.step_x
+            ec += ab.step_x
+        }
+        row += stride
+        bc.value += bc.step_y
+        ca.value += ca.step_y
+        ab.value += ab.step_y
+    }
+}
+
+/// Rasterize submitted primitives in order. One depth test serves textured and solid surfaces.
+pub fn Raster.draw(mut r: Raster, texture: Texture, wire: bool) {
+    let pixels = r.samples.items.slice_mut(0, r.samples.len())
+    for face in r.faces { raster_face(mut pixels, r.width, 0, face, r.points, texture, wire) }
+}
+
+// Each bin owns a horizontal tile spanning the stride. Preserve face order in
+// each bin for equal-depth ties. Adjacent workers can only borrow disjoint rows.
+priv fn bin_faces(mut r: Raster) {
+    let faces: [Face] = r.faces
+    let offsets = r.bins.offsets.slice_mut(0, r.bins.offsets.len())
+    for offset in mut offsets { offset = 0 }
+    // A tall viewport and many screen-spanning triangles could otherwise
+    // require hundreds of IDs per face. Scan those batches in submission order.
+    let budget = std.num.min(16_777_216u64, 1024 + 8 * faces.len())
+    let count: u64 = 0
+    for f in faces {
+        let first = f.y0.to_u64() / TILE_ROWS
+        let last = (f.y1.to_u64() - 1) / TILE_ROWS
+        count += last + 1 - first
+        if count > budget {
+            r.bins.scan = true
+            return
+        }
+        for j in first..=last { offsets[j] += 1 }
+    }
+    r.bins.scan = false
+    for j in 1..offsets.len() { offsets[j] += offsets[j - 1] }
+    if r.bins.ids.len() < count {
+        let capacity = std.num.max(count, std.num.min(budget, r.bins.ids.len() * 2))
+        r.bins.ids = Vec.filled<u32>(capacity, 0)
+    }
+    // Write backwards from each exclusive end to recover the start offsets.
+    let i = faces.len()
+    while i != 0 {
+        i -= 1
+        let first = faces[i].y0.to_u64() / TILE_ROWS
+        let last = (faces[i].y1.to_u64() - 1) / TILE_ROWS
+        for j in first..=last {
+            offsets[j] -= 1
+            r.bins.ids[offsets[j]] = i.to_u32()
+        }
+    }
+}
+
+priv fn draw_tiles(mut r: Raster, texture: Texture, wire: bool, batches: [Raster]) needs { std.tasks.Tasks } {
+    if batches.len() == 0 { bin_faces(mut r) }
+    let width = r.width
+    let points: [Projected] = r.points
+    let faces: [Face] = r.faces
+    let bins = r.bins
+    let pixels = r.samples.slice_mut(0, r.samples.len())
+    std.tasks.par_for_chunks_mut(mut pixels, width * TILE_ROWS) { index, mut rows =>
+        for s in mut rows { s = Sample {} }
+        let y0 = index * TILE_ROWS
+        let y1 = y0 + rows.len() / width
+        if batches.len() == 0 {
+            draw_bin(mut rows, width, y0, y1, bins, faces, points, texture, wire)
+        } else {
+            // Batch order recovers serial submission order, including depth
+            // ties, independently of which worker completed first.
+            for b in batches {
+                draw_bin(mut rows, width, y0, y1, b.bins, b.faces, b.points, texture, wire)
+            }
+        }
+    }
+}
+
+priv fn draw_bin(
+    mut rows: [Sample], width: u64, y0: u64, y1: u64,
+    bins: Bins, faces: [Face], points: [Projected], texture: Texture, wire: bool,
+) {
+    let index = y0 / TILE_ROWS
+    let lo = if bins.scan { 0u64 } else { bins.offsets[index] }
+    let hi = if bins.scan { faces.len() } else { bins.offsets[index + 1] }
+    for i in lo..hi {
+        let f = faces[if bins.scan { i } else { bins.ids[i].to_u64() }]
+        if bins.scan && (f.y1.to_u64() <= y0 || f.y0.to_u64() >= y1) { continue }
+        let part = Face { y0: std.num.max(y0.to_u16(), f.y0), y1: std.num.min(y1.to_u16(), f.y1), ..f }
+        raster_face(mut rows, width, y0, part, points, texture, wire)
+    }
+}

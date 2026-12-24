@@ -1,0 +1,60 @@
+namespace basalt
+
+test "a ridge casts a finite leeward shadow and changing sun reverses it" {
+    let h = Heightfield {
+        width: 7, height: 2, dx: 1.0, dz: 2.0, sea: -1.0
+        heights: [0.0, 0.0, 0.0, 1.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.6, 0.0, 0.0, 0.0]
+    }
+    let left = visibility(h, v3(-1.0, 0.6, 0.0))
+    let right = visibility(h, v3(1.0, 0.6, 0.0))
+    assert left[4] < 0.10 && left[5] > left[4] && left[6] == 1.0
+    assert left[1] == 1.0 && left[2] == 1.0
+    for i in 0..7u64 { assert left[i] == right[6 - i] }
+    let overhead = visibility(h, v3(0.0, 1.0, 0.0))
+    for value in overhead { assert value == 1.0 }
+}
+
+test "surface gradients use physical spacing including one-sided border differences" {
+    let h = Heightfield { width: 3, height: 2, dx: 2.0, dz: 4.0, sea: 0.0, heights: [0.0, 2.0, 4.0, 8.0, 10.0, 12.0] }
+    let normal = v3(-1.0, 1.0, -2.0).normalize()
+    for i in 0..6u64 {
+        let s = slope_at(h, i % 3, i / 3, h.heights[i])
+        assert s.normal.sub(normal).length() < 1e-6
+    }
+}
+
+test "a steep alpine face retains less snow than a shelf" {
+    let env = Habitat { preset: .Alpine, seed: 42, sea: 0.0, relief: 100.0, size: 400.0, light: lighting(.Noon) }
+    let p = v3(0.0, 100.0, 0.0)
+    let cliff = ground_color(env, p, Slope { normal: Vec3 { x: 1.0 }, hollow: 0.0 })
+    let shelf = ground_color(env, p, Slope { normal: Vec3 { y: 1.0 }, hollow: 0.0 })
+    assert shelf.z > cliff.z * 3.0
+}
+
+test "shadow rays cross widening cells in metres along either axis" {
+    let long = [0.0f32, 1.0, 2.0, 6.0, 9.0]
+    let short = [0.0f32, 1.0]
+    let x = [0.0f32, 3.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0]
+    let z = [0.0f32, 0.0, 3.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let a = sweep_shadows(x, long, short, v3(-1.0, 0.8, 0.0), 1.0, 1.0)
+    let b = sweep_shadows(z, short, long, v3(0.0, 0.8, -1.0), 1.0, 1.0)
+    assert a[2] == 0.0 && a[3] == 1.0
+    for i in 0..5u64 { assert a[i] == b[2 * i] }
+}
+
+test "distant ranges preserve the central samples and widen symmetrically" {
+    let coords = expanded_axis(257, 3.0, 64)
+    assert coords.len() == 385
+    for i in 0..257u64 { assert coords[i + 64] == (i.to_f32() - 128.0) * 3.0 }
+    for i in 1..coords.len() {
+        assert coords[i] > coords[i - 1]
+        assert coords[i] == -coords[384 - i]
+    }
+    assert range_step(coords, 384) > 10.0 * range_step(coords, 320)
+}
+
+test "downward OBJ faces receive nonnegative ambient illumination" {
+    let light = lighting(.Noon)
+    let color = illuminate(v3(0.7, 0.6, 0.5), v3(0.0, -1.0, 0.0), light, 1.0, 1.0)
+    assert color.finite() && color.x > 0.0 && color.y > 0.0 && color.z > 0.0
+}

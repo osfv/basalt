@@ -1,0 +1,44 @@
+namespace basalt_cli.viewer
+
+@target(os: "windows")
+test "Win64 ABI layouts agree with the Windows SDK" {
+    assert std.mem.size_of<WindowClass>() == 80
+    assert std.mem.size_of<Message>() == 48
+    assert std.mem.size_of<Rect>() == 16
+    assert std.mem.size_of<Placement>() == 44
+    assert std.mem.size_of<MonitorInfo>() == 40
+    assert std.mem.size_of<RawDevice>() == 16
+    assert std.mem.size_of<InputHeader>() == 24
+    assert std.mem.size_of<MousePacket>() == 48
+}
+
+@target(os: "windows")
+test "a hidden window can be destroyed and recreated in the same process" {
+    provide { Win } {
+        for _ in 0..2 {
+            let window = open(640, 360)?
+            defer close(move window)
+            let rect = Rect {}
+            assert Win.client_rect(window.handle, mut rect) != 0
+            assert rect.right > 0 && rect.bottom > 0
+            let flags: u32 = 0x0016
+            assert Win.set_pos(window.handle, 0, 0, 0, 320, 220, flags) != 0
+            let resized = Rect {}
+            assert Win.client_rect(window.handle, mut resized) != 0
+            assert resized.right < rect.right && resized.bottom < rect.bottom
+            let style = Win.get_long(window.handle, STYLE)
+            assert style & 0x10000000 == 0
+            assert Win.set_long(window.handle, STYLE, style | 0x20000000) != 0
+            assert Win.minimized(window.handle) != 0
+            assert Win.set_long(window.handle, STYLE, style) != 0
+            assert Win.minimized(window.handle) == 0
+        }
+    }
+}
+test "scaled client sizes maintain the viewport shape and clamp to a pixel" {
+    assert fit(1920, 1080, 1280, 720) == (1280, 720)
+    assert fit(1600, 1200, 1280, 720) == (960, 720)
+    assert fit(100, 100, 1280, 720) == (100, 100)
+    assert fit(1, 8192, 960, 540) == (1, 540)
+    assert fit(8192, 1, 960, 540) == (960, 1)
+}

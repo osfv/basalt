@@ -1,0 +1,42 @@
+namespace basalt
+
+priv fn quad() -> Mesh {
+    let normal = Vec3 { z: 1.0 }
+    let v: Vec<Vertex> = [
+        Vertex { position: v3(-1.0, -1.0, 0.0), normal, uv: v2(0.0, 1.0) },
+        Vertex { position: v3(1.0, -1.0, 0.0), normal, uv: v2(1.0, 1.0) },
+        Vertex { position: v3(1.0, 1.0, 0.0), normal, uv: v2(1.0, 0.0) },
+        Vertex { position: v3(-1.0, 1.0, 0.0), normal, uv: v2(0.0, 0.0) },
+    ]
+    Mesh { vertices: v, indices: [0, 1, 2, 0, 2, 3] }
+}
+
+test "textured indexed geometry uses four transforms for two faces and a model matrix" {
+    let m = quad()
+    let bounds = m.validate()?
+    assert bounds.center() == Vec3 {}
+    let model = Mat4.translation(v3(0.0, 0.0, -2.0)).mul(Mat4.scaling(v3(2.0, 2.0, 1.0)))
+    let world = m.transformed(model)?
+    assert world.vertices[3].position == v3(-2.0, 2.0, -2.0)
+    let r = Raster.new(2, 2)
+    let red = Vec3 { x: 1.0 }
+    let green = Vec3 { y: 1.0 }
+    let blue = Vec3 { z: 1.0 }
+    let t = Texture { width: 2, height: 2, texels: [red, green, blue, red] }
+    r.mesh(m, perspective(90.0, 1.0, 0.1, 20.0).mul(model), .Shaded)
+    r.draw(t, false)
+    assert r.points.len() == 4 && r.stats.visible == 2
+    for i in 0..4u64 { assert r.samples[i].color == t.texels[i] }
+}
+
+test "malformed geometry is rejected at the mesh boundary" {
+    let m = quad()
+    m.indices[2] = 4
+    assert (try m.validate()).is_err()
+    m.indices[2] = 2
+    m.vertices[3].position.x = std.f32.NAN
+    assert (try m.validate()).is_err()
+    m.indices.clear()
+    assert (try m.validate()).is_err()
+    assert (try m.transformed(Mat4.scaling(Vec3 {}))).is_err()
+}

@@ -1,0 +1,259 @@
+namespace basalt
+
+priv const CHUNK: u64 = 32
+
+priv struct Chunk {
+    priv x: u64
+    priv z: u64
+    priv end_x: u64
+    priv end_z: u64
+    priv bounds: Aabb
+    priv max_x: u64 = 16
+    priv max_z: u64 = 16
+    priv step: u64 = 1
+    priv morph: f32 = 0.0
+    priv refine: bool = false
+}
+
+/// Chunks refer to a single global grid. Adjacent chunks share a row or column.
+pub struct Grid {
+    pub width: u64
+    pub height: u64
+    pub border: u64 = 0
+    priv columns: u64
+    priv size: f32
+    priv chunks: Vec<Chunk>
+    priv detail: Refinement = Refinement {}
+}
+
+pub fn Grid.empty() -> Grid { Grid { width: 0, height: 0, columns: 0, size: 0.0, chunks: [] } }
+
+pub fn Grid.new(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid
+    requires width >= 2 && height >= 2 && width * height == vertices.len() && cell > 0.0
+{
+    let columns = (width - 2) / CHUNK + 1
+    let rows = (height - 2) / CHUNK + 1
+    let chunks = Vec.with_capacity<Chunk>(rows * columns)
+    for row in 0..rows {
+        for col in 0..columns {
+            let x = col * CHUNK
+            let z = row * CHUNK
+            let end_x = std.num.min(x + CHUNK, width - 1)
+            let end_z = std.num.min(z + CHUNK, height - 1)
+            let bounds = Aabb.point(vertices[z * width + x].position)
+            for j in z..=end_z {
+                for i in x..=end_x { bounds.grow(vertices[j * width + i].position) }
+            }
+            chunks.push(Chunk { x, z, end_x, end_z, bounds })
+        }
+    }
+    Grid { width, height, columns, size: cell, chunks }
+}
+
+/// Target maximum edge length in pixels. Measure against the closest point of the
+/// whole chunk to avoid coarsening a steep peak when its base is far away.
+priv fn select_lod(mut g: Grid, eye: Vec3, focal_pixels: f32, edge_pixels: f32) {
+    let factor = edge_pixels / (g.size * focal_pixels)
+    g.detail.eye = eye
+    g.detail.radius = g.detail.cell * (focal_pixels / edge_pixels.max(48.0)).min(12.0)
+    for chunk in mut g.chunks {
+        let b = chunk.bounds
+        let p = v3(eye.x.clamp(b.lo.x, b.hi.x), eye.y.clamp(b.lo.y, b.hi.y), eye.z.clamp(b.lo.z, b.hi.z))
+        // Keep the fine mesh through the target distance. Collapse its
+        // redundant vertices smoothly over the next 1/16 of that distance.
+        let distance_to_eye = p.sub(eye).length()
+        chunk.refine = distance_to_eye < g.detail.radius
+        let ratio = distance_to_eye * factor
+        // Beyond the primary grid, one axis can span much wider cells.
+        // Preserve the silhouette there without oversampling the short axis.
+        chunk.max_x = if chunk.x < g.border || chunk.end_x >= g.width - g.border { 2 } else { 16 }
+        chunk.max_z = if chunk.z < g.border || chunk.end_z >= g.height - g.border { 2 } else { 16 }
+        let limit = std.num.max(chunk.max_x, chunk.max_z)
+        let scaled = ratio * (16.0 / 17.0)
+        let step: u64 = if scaled >= 16.0 { 16 }
+            else if scaled >= 8.0 { 8 }
+            else if scaled >= 4.0 { 4 }
+            else if scaled >= 2.0 { 2 }
+            else { 1 }
+        chunk.step = std.num.min(step, limit)
+        let distance = ratio / chunk.step.to_f32()
+        chunk.morph = if chunk.step == limit { 0.0 } else { ramp(2.0, 2.125, distance) }
+    }
+}
+
+@derive(Copy)
+priv struct Level {
+    priv step: u64
+    priv morph: f32
+}
+
+@derive(Copy)
+priv struct Seam {
+    priv north: Level
+    priv west: Level
+    priv south: Level
+    priv east: Level
+}
+
+priv fn axis_level(c: Chunk, limit: u64) -> Level {
+    if c.step >= limit { Level { step: limit, morph: 0.0 } }
+    else { Level { step: c.step, morph: c.morph } }
+}
+
+// Both chunks must evaluate identical positions and attributes, including
+// while only one side is changing resolution. The coarser level wins.
+priv fn shared_level(a: Level, b: Level) -> Level {
+    if a.step > b.step || (a.step == b.step && a.morph > b.morph) { a } else { b }
+}
+
+priv fn neighbors(g: Grid, i: u64) -> Seam {
+    let c = g.chunks[i]
+    // Chunks sharing an edge have the same maximum stride along it.
+    let x = axis_level(c, c.max_x)
+    let z = axis_level(c, c.max_z)
+    Seam {
+        north: if c.z > 0 { shared_level(x, axis_level(g.chunks[i - g.columns], c.max_x)) } else { x }
+        west: if c.x > 0 { shared_level(z, axis_level(g.chunks[i - 1], c.max_z)) } else { z }
+        south: if c.end_z + 1 < g.height { shared_level(x, axis_level(g.chunks[i + g.columns], c.max_x)) } else { x }
+        east: if c.end_x + 1 < g.width { shared_level(z, axis_level(g.chunks[i + 1], c.max_z)) } else { z }
+    }
+}
+
+@inline
+priv fn morph_to(a: Vertex, b: Vertex, t: f32) -> Vertex {
+    if t >= 1.0 { return b }
+    Vertex {
+        position: a.position.lerp(b.position, t)
+        normal: a.normal.lerp(b.normal, t)
+        uv: a.uv.lerp(b.uv, t)
+        color: a.color.lerp(b.color, t)
+    }
+}
+
+// Corners stay fixed, including partial cells on the last row or column.
+priv fn boundary(vertices: [Vertex], width: u64, c: Chunk, seam: Seam, x: u64, z: u64) -> Vertex {
+    let column = x == c.x || x == c.end_x
+    if column && (z == c.z || z == c.end_z) { return vertices[z * width + x] }
+    let level = if column {
+        if x == c.x { seam.west } else { seam.east }
+    } else {
+        if z == c.z { seam.north } else { seam.south }
+    }
+    let axis = if column { z } else { x }
+    let stride = if column { width } else { 1u64 }
+    let k = z * width + x - (axis & (level.step - 1)) * stride
+    if level.morph == 0.0 || axis & level.step == 0 { return vertices[k] }
+    morph_to(vertices[k], vertices[k - level.step * stride], level.morph)
+}
+
+@inline
+priv fn terrain_vertex(vertices: [Vertex], width: u64, c: Chunk, seam: Seam, x: u64, z: u64) -> Vertex {
+    if x == c.x || x == c.end_x || z == c.z || z == c.end_z {
+        return boundary(vertices, width, c, seam, x, z)
+    }
+    let v = vertices[z * width + x]
+    if c.morph == 0.0 || (x | z) & c.step == 0 { return v }
+    let i = if c.step < c.max_x { x & ~c.step } else { x }
+    let j = if c.step < c.max_z { z & ~c.step } else { z }
+    // A vertex collapsing onto an edge must follow that edge if its neighbor
+    // is already at a coarser level.
+    let target = if i == c.x || j == c.z { boundary(vertices, width, c, seam, i, j) }
+        else { vertices[j * width + i] }
+    morph_to(v, target, c.morph)
+}
+
+priv fn draw_chunk(mut r: Raster, vertices: [Vertex], g: Grid, index: u64, matrix: Mat4, mode: Mode) {
+    let c = g.chunks[index]
+    let seam = neighbors(g, index)
+    let sx = std.num.min(c.max_x, c.step)
+    let sz = std.num.min(c.max_z, c.step)
+    let cols = (c.end_x - c.x + sx - 1) / sx
+    let rows = (c.end_z - c.z + sz - 1) / sz
+    r.cache.clear()
+    r.cache.reserve((cols + 1) * (rows + 1))
+    for j in 0..=rows {
+        let z = std.num.min(c.z + j * sz, c.end_z)
+        for i in 0..=cols {
+            let x = std.num.min(c.x + i * sx, c.end_x)
+            let v = terrain_vertex(vertices, g.width, c, seam, x, z)
+            transform_vertex(mut r, v, matrix, mode)
+        }
+    }
+    for j in 0..rows {
+        let row = j * (cols + 1)
+        for i in 0..cols {
+            let a = row + i
+            let b = a + cols + 1
+            if c.refine && refine_cell(mut r, vertices, g, c, seam, c.x + i, c.z + j, matrix, mode) { continue }
+            // The NW-SE diagonal stays ordered when both south and east collapse.
+            indexed_face(mut r, a, b, b + 1)
+            indexed_face(mut r, a, b + 1, a + 1)
+        }
+    }
+}
+
+priv fn submit_grid(mut r: Raster, vertices: [Vertex], g: Grid, matrix: Mat4, mode: Mode) {
+    submit_range(mut r, vertices, g, matrix, mode, 0, g.chunks.len())
+}
+
+// Walk the dominant viewing axis from near to far. The perspective matrix's
+// last row points along the view direction. An orthographic matrix has no
+// horizontal terms there and keeps the original row-major ordering.
+priv fn submit_range(mut r: Raster, vertices: [Vertex], g: Grid, matrix: Mat4, mode: Mode, lo: u64, hi: u64) {
+    if lo == hi { return }
+    let frustum = Frustum.from_matrix(matrix)
+    let rows = g.chunks.len() / g.columns
+    let along_x = matrix.d.x.abs() > matrix.d.z.abs()
+    for order in lo..hi {
+        let col = if along_x { order / rows } else { order % g.columns }
+        let row = if along_x { order % rows } else { order / g.columns }
+        let x = if matrix.d.x < 0.0 { g.columns - 1 - col } else { col }
+        let z = if matrix.d.z < 0.0 { rows - 1 - row } else { row }
+        let i = z * g.columns + x
+        let c = g.chunks[i]
+        if frustum.intersects(c.bounds) {
+            draw_chunk(mut r, vertices, g, i, matrix, mode)
+            let lod: u64 = match c.step { 1 => 0, 2 => 1, 4 => 2, 8 => 3, _ => 4 }
+            r.stats.lod = std.num.max(r.stats.lod, lod)
+        } else {
+            let sx = std.num.min(c.max_x, c.step)
+            let sz = std.num.min(c.max_z, c.step)
+            let nx = (c.end_x - c.x + sx - 1) / sx
+            let nz = (c.end_z - c.z + sz - 1) / sz
+            r.stats.culled += nx * nz * 2
+        }
+    }
+}
+
+pub fn Raster.landscape(mut r: Raster, vertices: [Vertex], mut g: Grid, matrix: Mat4, camera: Camera, edge_pixels: f32, mode: Mode) {
+    choose_lod(mut g, r.height, camera, edge_pixels)
+    submit_grid(mut r, vertices, g, matrix, mode)
+}
+
+priv fn choose_lod(mut g: Grid, height: u64, camera: Camera, edge_pixels: f32) {
+    let focal = height.to_f32() * 0.5 / (camera.fov * (std.f32.PI / 360.0)).tan()
+    select_lod(mut g, camera.position, focal, edge_pixels)
+}
+
+// Each task owns its projected vertices, clipped faces and tile lists. LOD
+// selection has already finished, so shared boundaries read identical steps.
+priv fn setup_batches(mut batches: Vec<Raster>, vertices: [Vertex], g: Grid, matrix: Mat4, mode: Mode) -> Stats
+    needs { std.tasks.Tasks }
+{
+    let count = batches.len()
+    let parts = batches.slice_mut(0, count)
+    std.tasks.par_for_chunks_mut(mut parts, 1) { index, mut worker =>
+        let lo = g.chunks.len() * index / count
+        let hi = g.chunks.len() * (index + 1) / count
+        reset_geometry(mut worker[0])
+        submit_range(mut worker[0], vertices, g, matrix, mode, lo, hi)
+        bin_faces(mut worker[0])
+    }
+    let stats = Stats {}
+    for batch in batches {
+        stats.visible += batch.stats.visible
+        stats.culled += batch.stats.culled
+        stats.lod = std.num.max(stats.lod, batch.stats.lod)
+    }
+    stats
+}

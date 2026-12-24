@@ -1,0 +1,35 @@
+namespace basalt
+
+@derive(Copy)
+pub struct Aabb {
+    pub lo: Vec3
+    pub hi: Vec3
+}
+
+pub fn Aabb.point(p: Vec3) -> Aabb { Aabb { lo: p, hi: p } }
+
+pub fn Aabb.grow(mut box: Aabb, p: Vec3) {
+    box.lo = v3(box.lo.x.min(p.x), box.lo.y.min(p.y), box.lo.z.min(p.z))
+    box.hi = v3(box.hi.x.max(p.x), box.hi.y.max(p.y), box.hi.z.max(p.z))
+}
+
+pub fn Aabb.center(box: Aabb) -> Vec3 { box.lo.lerp(box.hi, 0.5) }
+
+pub struct Frustum {
+    pub planes: [Vec4; 6]
+}
+
+pub fn Frustum.from_matrix(m: Mat4) -> Frustum {
+    Frustum { planes: [m.d.add(m.a), m.d.sub(m.a), m.d.add(m.b), m.d.sub(m.b), m.c, m.d.sub(m.c)] }
+}
+
+/// Test the corner farthest into each inward half-space.
+pub fn Frustum.intersects(f: Frustum, box: Aabb) -> bool {
+    for p in f.planes {
+        let x = if p.x < 0.0 { box.lo.x } else { box.hi.x }
+        let y = if p.y < 0.0 { box.lo.y } else { box.hi.y }
+        let z = if p.z < 0.0 { box.lo.z } else { box.hi.z }
+        if p.x * x + p.y * y + p.z * z + p.w < 0.0 { return false }
+    }
+    true
+}

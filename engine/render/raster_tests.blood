@@ -1,0 +1,151 @@
+namespace basalt
+
+priv fn corner(x: f32, y: f32, w: f32, color: Vec3) -> ClipVertex {
+    ClipVertex { clip: v4(x * w, y * w, w * 0.5, w), color }
+}
+
+priv fn fill_half(mut r: Raster, first: bool, w: f32, color: Vec3) {
+    let a = corner(-1.0, -1.0, w, color)
+    let b = corner(1.0, -1.0, w, color)
+    let c = corner(1.0, 1.0, w, color)
+    let d = corner(-1.0, 1.0, w, color)
+    if first { r.triangle(a, b, c) } else { r.triangle(a, c, d) }
+}
+
+test "top-left coverage assigns each shared diagonal sample exactly once" {
+    let r = Raster.new(31, 31)
+    let red = Vec3 { x: 1.0 }
+    let green = Vec3 { y: 1.0 }
+    fill_half(mut r, true, 1.0, red)
+    r.draw(Texture.empty(), false)
+    let a = r.samples.clone()
+    r.begin()
+    fill_half(mut r, false, 1.0, green)
+    r.draw(Texture.empty(), false)
+    for i in 0..a.len() {
+        assert (r.samples[i].depth > 0.0) != (a[i].depth > 0.0)
+    }
+}
+
+test "reversing overlapping opaque submissions preserves the closest surface" {
+    let r = Raster.new(23, 12)
+    let black = Vec3 {}
+    let blue = Vec3 { z: 1.0 }
+    for reverse in [true, false] {
+        r.begin()
+        for front in [reverse, !reverse] {
+            for half in [true, false] {
+                fill_half(mut r, half, if front { 0.3 } else { 4.0 }, if front { blue } else { black })
+            }
+        }
+        r.draw(Texture.empty(), false)
+        for pixel in r.samples {
+            assert pack(pixel.color) == 255
+            assert (pixel.depth - 1.0 / 0.3).abs() < 0.00001
+        }
+    }
+}
+
+test "counterclockwise front, zero area, invalid clip coordinates" {
+    let r = Raster.new(8, 8)
+    let a = corner(-1.0, -1.0, 1.0, Vec3 {})
+    let b = corner(1.0, -1.0, 1.0, Vec3 {})
+    let c = corner(0.0, 1.0, 1.0, Vec3 {})
+    r.triangle(a, c, b)
+    r.triangle(a, a, b)
+    r.triangle(a, b, ClipVertex { clip: Vec4 { x: std.f32.NAN }, ..c })
+    assert r.stats.culled == 3 && r.stats.visible == 0
+    r.triangle(a, b, c)
+    assert r.stats.visible == 1
+}
+
+test "interpolation divides varying over w by interpolated reciprocal w" {
+    let r = Raster.new(2, 2)
+    let a = corner(-1.0, -1.0, 1.0, Vec3 { x: 1.0 })
+    let b = corner(1.0, -1.0, 2.0, Vec3 { y: 1.0 })
+    let c = corner(-1.0, 1.0, 4.0, Vec3 { z: 1.0 })
+    r.triangle(a, b, c)
+    r.draw(Texture.empty(), false)
+    let p = r.samples[2]
+    assert p.depth == 0.6875
+    assert p.color.sub(v3(8.0, 2.0, 1.0).scale(1.0 / 11.0)).length() < 1e-6
+}
+
+test "bilinear samples wrap at negative UVs and cross the texture seam" {
+    let a = Vec3 { x: 1.0 }
+    let b = Vec3 { y: 1.0 }
+    let t = Texture { width: 2, height: 2, texels: [a, b, b, a] }
+    assert t.sample(v2(-0.75, 0.25)) == a
+    assert t.sample(v2(1.75, 0.25)) == b
+    assert t.sample(v2(0.0, 0.25)) == v3(0.5, 0.5, 0.0)
+    assert t.sample(v2(0.5, 0.5)) == v3(0.5, 0.5, 0.0)
+}
+
+test "tall screen-spanning triangles keep tile memory bounded without losing coverage" {
+    provide { std.tasks.PoolTasks } {
+        let r = Raster.new(1, 16384)
+        let full = v3(0.1, 0.3, 0.5)
+        fill_half(mut r, true, 1.0, full)
+        fill_half(mut r, false, 1.0, full)
+        draw_tiles(mut r, Texture.empty(), false, [])
+        assert r.bins.scan && r.bins.ids.is_empty()
+        for s in r.samples {
+            assert s.depth == 1.0 && s.color.sub(full).length() < 0.00001
+        }
+        r.begin()
+        draw_tiles(mut r, Texture.empty(), false, [])
+        assert !r.bins.scan
+        for s in r.samples { assert s.depth == 0.0 }
+    }
+}
+
+test "wireframe hides fan diagonals when clipping a triangle to the viewport" {
+    let r = Raster.new(31, 31)
+    let a = corner(-4.0, -4.0, 1.0, Vec3 {})
+    let b = corner(4.0, -4.0, 1.0, Vec3 {})
+    let c = corner(0.0, 4.0, 1.0, Vec3 {})
+    for front in [true, false] {
+        r.begin()
+        r.cull_backfaces = front
+        if front { r.triangle(a, b, c) } else { r.triangle(c, b, a) }
+        r.draw(Texture.empty(), true)
+        assert r.faces.len() == 2
+        let center = r.samples[15 * 31 + 15]
+        assert center.depth > 0.0 && center.color.x < 0.1
+        assert r.samples[15].color.x > 0.2
+    }
+}
+
+test "subnormal homogeneous coordinates cannot store an infinite depth" {
+    let r = Raster.new(31, 31)
+    fill_half(mut r, true, 1e-40, v3(1.0, 0.0, 0.0))
+    r.draw(Texture.empty(), false)
+    for p in r.points { assert p.q.is_finite() }
+    for s in r.samples { assert s.depth.is_finite() && s.color.finite() }
+}
+
+test "direct triangle submission rejects invalid attributes before interpolation" {
+    let a = corner(-1.0, -1.0, 1.0, Vec3 {})
+    let b = corner(1.0, -1.0, 1.0, Vec3 {})
+    let c = corner(1.0, 1.0, 1.0, Vec3 {})
+    let r = Raster.new(8, 8)
+    r.triangle(a, b, ClipVertex { uv: v2(0.5, std.f32.INFINITY), ..c })
+    r.triangle(a, ClipVertex { color: Vec3 { x: std.f32.NAN }, ..b }, c)
+    assert r.faces.is_empty() && r.stats.culled == 2
+}
+
+test "bilinear sampling matches repeat addressing across interior and boundary cells" {
+    let a = v3(1.0, 0.1, 0.3)
+    let b = v3(0.0, 0.9, 0.8)
+    let t = Texture { width: 3, height: 2, texels: [a, b, b, b, a, a] }
+    for y in 0..35 {
+        for x in 0..35 {
+            let uv = v2(x.to_f32() / 32.0 - 0.03125, y.to_f32() / 32.0 - 0.03125)
+            assert t.sample(uv) == sample_edge(t, uv)
+        }
+    }
+    let one = Texture { width: 1, height: 1, texels: [b] }
+    assert one.sample(v2(-9.0, 30.0)) == b
+    let invalid = Texture { width: 2, height: 2, texels: [a] }
+    assert invalid.sample(v2(0.5, 0.5)) == v3(1.0, 1.0, 1.0)
+}

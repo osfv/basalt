@@ -1,0 +1,36 @@
+# Changelog
+
+## 1.0.0
+
+First version of Basalt for Windows 11 x86-64.
+
+### Renderer
+
+- Render indexed meshes and heightfields with a Blood CPU rasterizer.
+  The serial and parallel paths share the clipper, depth test and
+  perspective-correct interpolation.
+- Generate alpine, volcanic, coastal, highland and badland landscapes from
+  a seed. Terrain adapts to camera distance and preserves shared edges
+  between chunks.
+- Shade rock, snow, grass, soil and sand with cached sunlight, terrain
+  shadows and ambient occlusion. Time presets control the sky and lighting.
+- Render water from both sides with terrain reflections, refraction,
+  depth-dependent attenuation and shoreline transitions.
+
+### Viewer and exports
+
+- Explore a landscape in free flight, orbit the focus point or play a
+  cinematic loop. Toggle fullscreen, adaptive resolution, help and performance
+  statistics. Free flight allows dives and travel through the terrain.
+- Inspect wireframe, normals, depth and elevation. Capture PNGs without the
+  user interface or export a deterministic sequence with supersampling.
+- Measure frame-time percentiles and triangle throughput on a repeatable
+  camera path. Run renders, tests and benchmarks without a visible window.
+
+### Interoperability
+
+- Load 8-bit and 16-bit grayscale PNG, unsigned little-endian RAW and R16,
+  float32 NPY and triangulated OBJ. Read Talus JSON sidecars and preserve
+  grid spacing, vertical scale and sea level.
+- Use the `basalt` library independently of the Windows viewer. The
+  [architecture guide](docs/architecture.md) includes a minimal render example.

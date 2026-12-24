@@ -1,0 +1,205 @@
+namespace basalt
+
+// Eight fractional bits let both sides of a shared edge agree at pixel centres.
+priv const SUBPIXEL: i64 = 256
+priv const HALF_PIXEL: i64 = 128
+priv const TILE_ROWS: u64 = 24
+
+@derive(Copy)
+priv struct Projected {
+    priv x: i64
+    priv y: i64
+    priv q: f32
+    priv depth: f32
+    priv color: Vec3
+    priv uv: Vec2
+}
+
+@derive(Copy)
+priv struct Face {
+    priv a: u32
+    priv b: u32
+    priv c: u32
+    priv x0: u16
+    priv y0: u16
+    priv x1: u16
+    priv y1: u16
+    priv draw_ab: bool
+    priv draw_ca: bool
+    priv inv_area: f32
+}
+
+@derive(Copy)
+priv struct Staged {
+    priv mask: u32
+    priv index: u32
+    priv v: ClipVertex
+}
+
+@derive(Copy)
+pub struct Sample {
+    pub depth: f32 = 0.0
+    pub color: Vec3 = Vec3 {}
+}
+
+// One contiguous set of face IDs avoids retaining peak capacity in each
+// tile as the camera moves. The final offset is a sentinel for the last tile.
+priv struct Bins {
+    priv offsets: Vec<u64>
+    priv ids: Vec<u32>
+    priv scan: bool = false
+}
+
+/// Reusable setup and depth storage. Sample coordinates are relative to the top left.
+pub struct Raster {
+    pub width: u64
+    pub height: u64
+    pub samples: Vec<Sample>
+    pub stats: Stats
+    pub orthographic: bool = false
+    pub cull_backfaces: bool = true
+    priv points: Vec<Projected>
+    priv faces: Vec<Face>
+    priv cache: Vec<Staged>
+    priv bins: Bins
+}
+
+pub fn Raster.new(width: u64, height: u64) -> Raster
+    requires width >= 1 && height >= 1 && width <= 16384 && height <= 16384
+{
+    let r = staging(width, height)
+    r.samples = Vec.filled<Sample>(width * height, Sample {})
+    r
+}
+
+// Geometry batches never touch samples. Only the destination raster owns
+// the framebuffer, regardless of how many tasks prepare the terrain.
+priv fn staging(width: u64, height: u64) -> Raster {
+    Raster {
+        width, height, samples: []
+        stats: Stats {}, points: [], faces: [], cache: []
+        bins: Bins { offsets: Vec.filled<u64>((height + TILE_ROWS - 1) / TILE_ROWS + 1, 0), ids: [] }
+    }
+}
+
+priv fn reset_geometry(mut r: Raster) {
+    r.points.clear()
+    r.faces.clear()
+    r.cache.clear()
+    r.stats = Stats {}
+}
+
+pub fn Raster.begin(mut r: Raster) {
+    reset_geometry(mut r)
+    for s in mut r.samples { s = Sample {} }
+}
+
+@inline
+priv fn project(mut r: Raster, v: ClipVertex) -> u32 {
+    let q = 1.0 / v.clip.w
+    // Bound the final rounding error even at intersections of two clip planes.
+    let x = (1.0 + v.clip.x * q).clamp(0.0, 2.0) * (r.width.to_f32() * 128.0)
+    let y = (1.0 - v.clip.y * q).clamp(0.0, 2.0) * (r.height.to_f32() * 128.0)
+    let point = Projected {
+        x: (x + 0.5).to_i64()
+        y: (y + 0.5).to_i64()
+        q
+        depth: if r.orthographic { 2.0 - v.clip.z * q } else { q }
+        color: v.color.scale(q)
+        uv: v.uv.scale(q)
+    }
+    let index = r.points.len().to_u32()
+    r.points.push(point)
+    index
+}
+
+@inline
+priv fn stage(mut r: Raster, v: ClipVertex) -> Staged {
+    let mask = outcode(v.clip)
+    if mask == 0 && v.clip.w < std.f32.MIN_POSITIVE { mask = 64 }
+    let index = if mask == 0 { project(mut r, v) } else { 0u32 }
+    Staged { mask, index, v }
+}
+
+// Coordinates are clipped into a 16384² viewport before snapping. A signed
+// 64-bit determinant therefore fits even at the largest supported resolution.
+@inline @overflow(wrap)
+priv fn area2(a: Projected, b: Projected, c: Projected) -> i64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+@inline @overflow(wrap)
+priv fn pixel_lo(a: i64, b: i64, c: i64) -> u16 {
+    ((std.num.min(a, std.num.min(b, c)) + HALF_PIXEL - 1) >> 8).to_u16()
+}
+
+@inline @overflow(wrap)
+priv fn pixel_hi(a: i64, b: i64, c: i64) -> u16 {
+    ((std.num.max(a, std.num.max(b, c)) + HALF_PIXEL) >> 8).to_u16()
+}
+
+priv fn emit_face(mut r: Raster, ia: u32, ib: u32, ic: u32, first: bool, last: bool) {
+    let a = r.points[ia.to_u64()]
+    let b = r.points[ib.to_u64()]
+    let c = r.points[ic.to_u64()]
+    let area = area2(a, b, c)
+    // The viewport flipped Y, so visible CCW faces have a negative determinant.
+    if area == 0 || (r.cull_backfaces && area > 0) { return }
+    let x0 = pixel_lo(a.x, b.x, c.x)
+    let y0 = pixel_lo(a.y, b.y, c.y)
+    let x1 = pixel_hi(a.x, b.x, c.x)
+    let y1 = pixel_hi(a.y, b.y, c.y)
+    if x0 >= x1 || y0 >= y1 { return }
+    r.faces.push(Face {
+        a: ia, b: if area < 0 { ic } else { ib }, c: if area < 0 { ib } else { ic }
+        // Fan diagonals introduced during clipping aren't mesh edges.
+        draw_ab: if area < 0 { last } else { first }
+        draw_ca: if area < 0 { first } else { last }
+        x0, y0, x1, y1, inv_area: 1.0 / area.to_f32().abs()
+    })
+}
+
+priv fn emit_clipped(mut r: Raster, a: ClipVertex, b: ClipVertex, c: ClipVertex, mask: u32) {
+    let clipped = [a; 9]
+    let n = clip_triangle(a, b, c, mask, mut clipped)
+    if n < 3 { return }
+    for i in 0..n {
+        let p = clipped[i].clip
+        if !p.finite() || p.w < std.f32.MIN_POSITIVE { return }
+    }
+    let origin = project(mut r, clipped[0])
+    let prev = project(mut r, clipped[1])
+    for i in 2..n {
+        let next = project(mut r, clipped[i])
+        emit_face(mut r, origin, prev, next, i == 2, i + 1 == n)
+        prev = next
+    }
+}
+
+@inline
+priv fn submit(mut r: Raster, a: Staged, b: Staged, c: Staged) {
+    let before = r.faces.len()
+    let mask = a.mask | b.mask | c.mask
+    if mask == 0 {
+        emit_face(mut r, a.index, b.index, c.index, true, true)
+    } else if a.mask & b.mask & c.mask == 0 {
+        emit_clipped(mut r, a.v, b.v, c.v, mask)
+    }
+    if r.faces.len() == before { r.stats.culled += 1 }
+    r.stats.visible += r.faces.len() - before
+}
+
+/// Submit unprojected homogeneous vertices. Call begin once before a group of draws.
+pub fn Raster.triangle(mut r: Raster, a: ClipVertex, b: ClipVertex, c: ClipVertex) {
+    // Unlike indexed draws, these inputs have not passed Mesh.validate.
+    for v in [a, b, c] {
+        if !v.color.finite() || !v.uv.x.is_finite() || !v.uv.y.is_finite() {
+            r.stats.culled += 1
+            return
+        }
+    }
+    let pa = stage(mut r, a)
+    let pb = stage(mut r, b)
+    let pc = stage(mut r, c)
+    submit(mut r, pa, pb, pc)
+}

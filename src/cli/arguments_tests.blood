@@ -1,0 +1,28 @@
+namespace basalt_cli
+
+test "native argument parser accepts negative values, paths and named options" {
+    let a = cli.parse<Args>(["my hill.R16", "--size", "65x65", "--offset", "-500", "--camera", "-1,2,3", "--time", "sunset", "--export", "hill.png"])?
+    assert a.input == .Some("my hill.R16")
+    assert a.offset == .Some(-500.0)
+    assert a.output == .Some("hill.png")
+    assert read_settings(a)?.time == .Dusk
+    assert parse_position(a.camera ?? "", "--camera")? == basalt.v3(-1.0, 2.0, 3.0)
+}
+
+test "invalid numeric and categorical options fail" {
+    assert (try cli.parse<Args>(["--bad-flag"])).is_err()
+    assert (try cli.parse<Args>(["--seed", "-1"])).is_err()
+    assert (try parse_size("200x-1", "--size")).is_err()
+    assert (try parse_size("200x4x5", "--size")).is_err()
+    assert (try parse_position("0,NaN,1", "--camera")).is_err()
+    assert (try read_settings(cli.parse<Args>(["--mode", "lava"])?)).is_err()
+    assert (try read_settings(cli.parse<Args>(["--haze", "NaN"])?)).is_err()
+}
+
+test "adaptive resolution is limited to the viewer" {
+    check_args(cli.parse<Args>(["--adaptive", "--cinematic"])?)?
+    for option in ["--headless", "--benchmark"] {
+        assert (try check_args(cli.parse<Args>(["--adaptive", option.clone()])?)).is_err()
+    }
+    assert (try check_args(cli.parse<Args>(["--adaptive", "--export", "film.png"])?)).is_err()
+}

@@ -1,0 +1,99 @@
+namespace basalt_cli
+
+priv fn resolution(a: Args, q: basalt.Quality) -> (u64, u64) fails { basalt.Error } {
+    let (w, h) = if a.resolution is .Some(s) { parse_size(s, "--resolution")? }
+        else { match q {
+            .Low | .Medium => (960u64, 540u64),
+            .High => (1280u64, 720u64),
+            .Ultra => (1920u64, 1080u64),
+        } }
+    if !basalt.supports_frame(w, h, a.ssaa) {
+        fail invalid_arg("Use at most 16384 samples per axis and 35.4 million total, including --ssaa.")
+    }
+    (w, h)
+}
+
+priv fn check_args(a: Args) fails { basalt.Error } {
+    if a.adaptive && (a.headless || a.benchmark || a.output.is_some() || a.frames.is_some()) {
+        fail invalid_arg("--adaptive only applies to the interactive viewer.")
+    }
+    if a.benchmark && (a.output.is_some() || a.frames.is_some() || a.cinematic) {
+        fail invalid_arg("--benchmark runs its own path. Remove --cinematic, --export and --frames.")
+    }
+    if a.frames.is_some() && !a.cinematic { fail invalid_arg("Use --cinematic with --frames.") }
+    if a.fps.is_some() && a.frames.is_none() { fail invalid_arg("--fps applies to --frames exports.") }
+    if a.duration.is_some() && !a.cinematic { fail invalid_arg("--duration needs --cinematic.") }
+    if a.cinematic && (a.output.is_some() || (a.headless && a.frames.is_none())) {
+        fail invalid_arg("For a cinematic export use --frames DIR instead of --export.")
+    }
+    if a.look_at.is_some() && (a.yaw.is_some() || a.pitch.is_some()) {
+        fail invalid_arg("Choose --look-at or specify --yaw and --pitch.")
+    }
+    if a.input.is_none() && (a.metadata.is_some() || a.spacing.is_some() || a.offset.is_some()) {
+        fail invalid_arg("--metadata, --spacing and --offset need a heightmap.")
+    }
+    if a.input.is_some() && (a.scale.is_some() || a.persistence.is_some() || a.lacunarity.is_some()
+        || a.erosion.is_some() || a.smoothing.is_some()) {
+        fail invalid_arg("Generation controls do not apply to imported files. Use --spacing to set the cell size.")
+    }
+    if a.output is .Some(path) {
+        if !path.ascii_lower_str().ends_with(".png") { fail invalid_arg("--export needs a .png filename.") }
+    }
+    if a.input is .Some(s) && s.is_empty() { fail invalid_arg("Missing input filename.") }
+    if a.metadata is .Some(s) && s.is_empty() { fail invalid_arg("--metadata needs a JSON filename.") }
+    if a.frames is .Some(s) && s.is_empty() { fail invalid_arg("--frames needs a folder name.") }
+    if a.fps is .Some(n) && (n == 0 || n > 240) { fail invalid_arg("--fps must be between 1 and 240.") }
+    if a.duration is .Some(d) { bounded(d, 0.001, 3600.0, "--duration")? }
+    if a.fov is .Some(d) { bounded(d, 10.0, 120.0, "--fov")? }
+    if a.pitch is .Some(d) { bounded(d, -90.0, 90.0, "--pitch")? }
+    if a.yaw is .Some(d) { bounded(d, -360.0, 360.0, "--yaw")? }
+    if a.sea is .Some(m) { bounded(m, -1e8, 1e8, "--sea")? }
+}
+
+priv fn build_scene(a: Args, cfg: basalt.Settings) -> basalt.Scene needs { std.tasks.Tasks, std.sys.Fs } fails { basalt.Error } {
+    let (width, height) = if a.size is .Some(size) { parse_size(size, "--size")? } else { (0u64, 0u64) }
+    if a.input is .Some(path) {
+        let options = basalt.imports.Options {
+            width, height, metadata: if a.metadata is .Some(file) { file.clone() } else { "" }
+            elevation: a.elevation, offset: a.offset, spacing: a.spacing, sea: a.sea
+        }
+        if path.ascii_lower_str().ends_with(".obj") {
+            let mesh = basalt.imports.load_mesh(path, options)?
+            return basalt.mesh_scene(move mesh, cfg)?
+        }
+        let h = basalt.imports.load_grid(path, options)?
+        return basalt.height_scene(h, cfg, .None)?
+    }
+    let base = basalt.terrain.Config {}
+    let size: u64 = match cfg.quality { .Low => 256, .Medium => 512, .High => 1024, .Ultra => 1536 }
+    let config = basalt.terrain.Config {
+        preset: cfg.preset, seed: cfg.seed
+        width: if width == 0 { size } else { width }
+        height: if height == 0 { size } else { height }
+        scale: a.scale ?? base.scale, elevation: a.elevation ?? base.elevation
+        persistence: a.persistence ?? base.persistence, lacunarity: a.lacunarity ?? base.lacunarity
+        erosion: a.erosion ?? base.erosion, smoothing: a.smoothing ?? base.smoothing
+    }
+    let h = basalt.terrain.generate(config)?
+    if a.sea is .Some(m) { h.sea = m }
+    basalt.height_scene(h, cfg, .Some(config))?
+}
+
+priv fn camera_options(mut scene: basalt.Scene, a: Args) fails { basalt.Error } {
+    let c = scene.home
+    if a.camera is .Some(pos) { c.position = parse_position(pos, "--camera")? }
+    if a.fov is .Some(fov) { c.fov = fov }
+    if a.look_at is .Some(pos) {
+        let target = parse_position(pos, "--look-at")?
+        if target == c.position { fail invalid_arg("--look-at must differ from the camera position.") }
+        c = basalt.Camera.aim(c.position, target, c.fov)
+        scene.focus = target
+    } else {
+        if a.pitch is .Some(angle) { c.pitch = angle * (std.f32.PI / 180.0) }
+        if a.yaw is .Some(angle) { c.yaw = angle * (std.f32.PI / 180.0) }
+        if a.pitch.is_some() || a.yaw.is_some() || a.camera.is_some() {
+            scene.focus = c.position.add(c.forward().scale(scene.extent * 0.5))
+        }
+    }
+    scene.home = c
+}

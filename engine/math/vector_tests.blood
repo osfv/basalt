@@ -1,0 +1,31 @@
+namespace basalt
+
+test "perpendicular vectors and interpolation respect handedness" {
+    let x = v3(1.0, 0.0, 0.0)
+    let y = v3(0.0, 1.0, 0.0)
+    let z = x.cross(y)
+    assert z == v3(0.0, 0.0, 1.0)
+    assert z.dot(x) == 0.0 && z.dot(y) == 0.0
+    assert y.cross(x) == z.scale(-1.0)
+    assert x.lerp(y, 0.25) == v3(0.75, 0.25, 0.0)
+    assert x.extend(1.0).dot(y.extend(2.0)) == 2.0
+}
+
+test "normalization handles zero, NaN and extreme magnitudes" {
+    assert Vec3 {}.normalize() == Vec3 {}
+    assert v3(std.f32.NAN, 1.0, 1.0).normalize() == Vec3 {}
+    assert v2(std.f32.INFINITY, 0.0).normalize() == Vec2 {}
+    assert v3(0.0, 1e30, 0.0).normalize() == v3(0.0, 1.0, 0.0)
+    assert v3(1e-30, 0.0, 0.0).normalize() == v3(1.0, 0.0, 0.0)
+    assert (v4(1.0, 2.0, 3.0, 4.0).normalize().length() - 1.0).abs() < 1e-6
+}
+
+test "barycentric weights are affine and reject zero area" {
+    let a = v2(0.0, 0.0)
+    let b = v2(2.0, 0.0)
+    let c = v2(0.0, 2.0)
+    let w = barycentric(a, b, c, v2(1.0, 0.5)) ?? Vec3 {}
+    assert w == v3(0.25, 0.5, 0.25)
+    assert barycentric(a, b, a, c).is_none()
+    assert barycentric(a, b, c, v2(std.f32.NAN, 0.0)).is_none()
+}

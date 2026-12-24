@@ -1,0 +1,132 @@
+namespace basalt.imports
+
+priv struct Metadata {
+    width: u64 = 0
+    height: u64 = 0
+    cell: Option<f64> = .None
+    footprint: Option<f64> = .None
+    extent: Option<f64> = .None
+    minimum: Option<f64> = .None
+    span: Option<f64> = .None
+    maximum: Option<f64> = .None
+    sea: Option<f64> = .None
+    sea_m: Option<f64> = .None
+    legacy: bool = false
+}
+
+priv fn read_file(path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { basalt.Error } {
+    std.sys.Fs.read_regular_bounded(path, limit) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail invalid("file not found: $path"),
+        std.sys.IoError { kind: .Denied, .. } => fail invalid("access denied: $path"),
+        std.sys.IoError { kind: .Invalid, .. } => fail invalid("expected a regular file up to $limit bytes: $path"),
+        _ => fail invalid("could not read $path"),
+    }
+}
+
+// Cursor lookups select the first matching key. Reject duplicates in each
+// object we read so two scales or model names cannot compete.
+priv fn unique_fields(object: std.json.Cursor) -> std.BTreeSet<str> fails { std.json.Bad, basalt.Error } {
+    let checked = object
+    let fields = std.BTreeSet.new<str>()
+    while checked.next_field()? is .Some(field) {
+        if !fields.insert(field.key_str()?) { fail invalid("duplicate Talus metadata field") }
+    }
+    // opt_field keeps the parent byte slice. Only the root must consume it all.
+    if object.offset() == 0 && !checked.at_end() { fail invalid("unexpected data after Talus JSON") }
+    fields
+}
+
+// The Python exporter puts one resolution at the root. A web export may
+// contain a 64-wide PNG and a resampled 65-wide R16 sharing one footprint.
+priv fn metadata_fields(data: [u8], format: str) -> Metadata fails { std.json.Bad, basalt.Error } {
+    let root = std.json.Cursor.new(data)
+    let fields = unique_fields(root)?
+    if fields.is_empty() { fail invalid("empty Talus metadata") }
+
+    let resolution = root.opt_u64("resolution")?
+    let cell = root.opt_f64("cell_size_m")?
+    if root.opt_field("files")? is .Some(files) {
+        let _ = unique_fields(files)?
+        if files.opt_field(format)? is .Some(file) {
+            if file.kind()? is .Object {
+                let _ = unique_fields(file)?
+                if file.opt_u64("resolution")? is .Some(n) { resolution = .Some(n) }
+                if file.opt_f64("cell_size_m")? is .Some(step) { cell = .Some(step) }
+            } else if !(file.kind()? is .Str) {
+                fail invalid("Talus files.$format must be a filename or file description")
+            }
+        }
+    }
+    let width = root.u64_or("width", resolution ?? 0)?
+    let height = root.u64_or("height", resolution ?? 0)?
+    if resolution.is_some() || fields.contains("width") || fields.contains("height") {
+        validate_size(width, height)?
+        if resolution is .Some(n) && (width != n || height != n) {
+            fail invalid("width or height conflicts with resolution")
+        }
+    }
+    if format == "r16" && root.str_or("byte_order_r16", "little-endian")? != "little-endian" {
+        fail invalid("only little-endian R16 and RAW files are supported")
+    }
+    let minimum = root.opt_f64("min_height_m")?
+    if root.opt_f64("datum_offset_m")? is .Some(datum) {
+        if minimum is .Some(low) && (low + datum).abs() > 0.0001 {
+            fail invalid("min_height_m conflicts with datum_offset_m")
+        }
+        minimum = .Some(-datum)
+    }
+    let legacy = false
+    if root.opt_field("source")? is .Some(source) && source.kind()? is .Object {
+        let _ = unique_fields(source)?
+        legacy = source.str_or("model", "")?.ascii_lower_str().starts_with("talus-3")
+    }
+    Metadata {
+        width, height, cell, minimum, legacy,
+        footprint: root.opt_f64("footprint_m")?,
+        extent: root.opt_f64("extent_m")?,
+        span: root.opt_f64("max_height_m")?,
+        maximum: root.opt_f64("max_elevation_m")?,
+        sea: root.opt_f64("sea_level")?,
+        sea_m: root.opt_f64("sea_level_m")?,
+    }
+}
+
+priv fn metadata_path(path: str, opts: Options, format: str) -> str needs { std.sys.Fs } fails { basalt.Error } {
+    if !opts.metadata.is_empty() { return opts.metadata.clone() }
+    let json = std.path.with_extension_in(std.path.host_flavor(), path, "json") catch {
+        _ => fail invalid("invalid input path"),
+    }
+    if std.sys.Fs.exists(json) catch { _ => fail invalid("cannot check $json") } { return json }
+    // Browser RAW downloads are named stem_65.r16 but metadata is stem.json.
+    if format == "r16" {
+        let start = json.rfind("_") catch { NotFound {} => return "" }
+        let end = json.len() - 5
+        if start + 1 >= end { return "" }
+        let n = std.num.parse_u64(json[start + 1..end]) catch { std.Malformed { .. } | std.Overflow { .. } => return "" }
+        if n >= 33 && n <= 8192 && ((n - 1) & (n - 2)) == 0 {
+            let other = "${json[0..start]}.json"
+            if std.sys.Fs.exists(other) catch { _ => fail invalid("cannot check $other") } { return other }
+        }
+    }
+    ""
+}
+
+priv fn metadata(path: str, opts: Options, format: str) -> Metadata needs { std.sys.Fs } fails { basalt.Error } {
+    let name = metadata_path(path, opts, format)?
+    if name.is_empty() {
+        let filename = std.path.file_name_in(std.path.host_flavor(), path) catch {
+            NotFound {} => fail invalid("invalid input path"),
+        }
+        let base = filename.ascii_lower_str()
+        let legacy = base.starts_with("talus-3_")
+        if (legacy || base.starts_with("talus-4_")) && opts.width == 0 && base.ends_with("_65.r16") {
+            return Metadata { width: 65, height: 65, legacy }
+        }
+        return Metadata { legacy }
+    }
+    let bytes = read_file(name, 1_048_576)?
+    metadata_fields(bytes.view_of(), format) catch {
+        basalt.Error { message } => fail invalid("$name: $message"),
+        bad => fail invalid("$name: ${bad.format()}"),
+    }
+}

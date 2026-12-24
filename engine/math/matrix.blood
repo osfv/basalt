@@ -1,0 +1,134 @@
+namespace basalt
+
+/// Matrices store rows and multiply column vectors. A.mul(B) applies B first.
+@derive(Copy)
+pub struct Mat3 {
+    pub a: Vec3
+    pub b: Vec3
+    pub c: Vec3
+}
+
+pub fn Mat3.apply(m: Mat3, p: Vec3) -> Vec3 { v3(m.a.dot(p), m.b.dot(p), m.c.dot(p)) }
+
+pub fn Mat3.transpose(m: Mat3) -> Mat3 {
+    Mat3 {
+        a: v3(m.a.x, m.b.x, m.c.x)
+        b: v3(m.a.y, m.b.y, m.c.y)
+        c: v3(m.a.z, m.b.z, m.c.z)
+    }
+}
+
+/// Transform a surface normal with the inverse transpose of the linear transform.
+pub fn Mat3.normal_matrix(m: Mat3) -> Option<Mat3> {
+    let a = m.b.cross(m.c)
+    let d = a.dot(m.a)
+    if d == 0.0 || !d.is_finite() { return .None }
+    let s = 1.0 / d
+    let r = Mat3 { a: a.scale(s), b: m.c.cross(m.a).scale(s), c: m.a.cross(m.b).scale(s) }
+    if r.a.finite() && r.b.finite() && r.c.finite() { .Some(r) } else { .None }
+}
+
+@derive(Copy)
+pub struct Mat4 {
+    pub a: Vec4
+    pub b: Vec4
+    pub c: Vec4
+    pub d: Vec4
+}
+
+pub fn Mat4.identity() -> Mat4 { Mat4.scaling(v3(1.0, 1.0, 1.0)) }
+
+pub fn Mat4.scaling(s: Vec3) -> Mat4 {
+    Mat4 {
+        a: Vec4 { x: s.x }
+        b: Vec4 { y: s.y }
+        c: Vec4 { z: s.z }
+        d: Vec4 { w: 1.0 }
+    }
+}
+
+pub fn Mat4.translation(t: Vec3) -> Mat4 {
+    Mat4 {
+        a: Vec4 { x: 1.0, w: t.x }
+        b: Vec4 { y: 1.0, w: t.y }
+        c: Vec4 { z: 1.0, w: t.z }
+        d: Vec4 { w: 1.0 }
+    }
+}
+
+/// Right-handed rotation around an axis through the origin, in radians.
+pub fn Mat4.rotation(axis: Vec3, angle: f32) -> Mat4 {
+    let n = axis.normalize()
+    if (n == Vec3 {}) || !angle.is_finite() { return Mat4.identity() }
+    let c = angle.cos()
+    let s = angle.sin()
+    let t = n.scale(1.0 - c)
+    Mat4 {
+        a: v4(c + t.x * n.x, t.x * n.y - s * n.z, t.x * n.z + s * n.y, 0.0)
+        b: v4(t.y * n.x + s * n.z, c + t.y * n.y, t.y * n.z - s * n.x, 0.0)
+        c: v4(t.z * n.x - s * n.y, t.z * n.y + s * n.x, c + t.z * n.z, 0.0)
+        d: Vec4 { w: 1.0 }
+    }
+}
+
+pub fn Mat4.linear(m: Mat4) -> Mat3 { Mat3 { a: m.a.xyz(), b: m.b.xyz(), c: m.c.xyz() } }
+
+@inline
+pub fn Mat4.apply(m: Mat4, p: Vec4) -> Vec4 { v4(m.a.dot(p), m.b.dot(p), m.c.dot(p), m.d.dot(p)) }
+
+pub fn Mat4.transpose(m: Mat4) -> Mat4 {
+    Mat4 {
+        a: v4(m.a.x, m.b.x, m.c.x, m.d.x)
+        b: v4(m.a.y, m.b.y, m.c.y, m.d.y)
+        c: v4(m.a.z, m.b.z, m.c.z, m.d.z)
+        d: v4(m.a.w, m.b.w, m.c.w, m.d.w)
+    }
+}
+
+pub fn Mat4.mul(m: Mat4, other: Mat4) -> Mat4 {
+    let t = other.transpose()
+    Mat4 { a: t.apply(m.a), b: t.apply(m.b), c: t.apply(m.c), d: t.apply(m.d) }
+}
+
+/// Right-handed view, forward along -Z. Pick an auxiliary up vector at a pole.
+pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let back = eye.sub(target).normalize()
+    if (back == Vec3 {}) { back = Vec3 { z: 1.0 } }
+    let right = up.cross(back).normalize()
+    if (right == Vec3 {}) {
+        let axis = if back.y.abs() < 0.9 { Vec3 { y: 1.0 } } else { Vec3 { z: 1.0 } }
+        right = axis.cross(back).normalize()
+    }
+    let top = back.cross(right)
+    Mat4 {
+        a: right.extend(-right.dot(eye))
+        b: top.extend(-top.dot(eye))
+        c: back.extend(-back.dot(eye))
+        d: Vec4 { w: 1.0 }
+    }
+}
+
+/// Vertical field of view in degrees. NDC depth is zero at near and one at far.
+pub fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Mat4
+    requires fov > 0.0 && fov < 180.0 && aspect > 0.0 && far > near && near > 0.0
+{
+    let y = 1.0 / (fov * (std.f32.PI / 360.0)).tan()
+    let z = far / (near - far)
+    Mat4 {
+        a: Vec4 { x: y / aspect }
+        b: Vec4 { y }
+        c: Vec4 { z, w: near * z }
+        d: Vec4 { z: -1.0 }
+    }
+}
+
+pub fn orthographic(width: f32, height: f32, near: f32, far: f32) -> Mat4
+    requires width > 0.0 && height > 0.0 && far > near
+{
+    Mat4 {
+        a: Vec4 { x: 2.0 / width }
+        b: Vec4 { y: 2.0 / height }
+        c: Vec4 { z: 1.0 / (near - far), w: near / (near - far) }
+        d: Vec4 { w: 1.0 }
+    }
+}

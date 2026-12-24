@@ -1,0 +1,105 @@
+namespace basalt
+
+/// Attributes are still linear here. Multiplying by 1/w before clipping would
+/// introduce discontinuities where an edge meets the near plane.
+@derive(Copy)
+pub struct ClipVertex {
+    pub clip: Vec4
+    pub color: Vec3
+    pub uv: Vec2 = Vec2 {}
+}
+
+@inline
+priv fn outcode(p: Vec4) -> u32 {
+    if !p.finite() { return 64 }
+    let mask: u32 = 0
+    if p.x < -p.w { mask |= 1 }
+    if p.x > p.w { mask |= 2 }
+    if p.y < -p.w { mask |= 4 }
+    if p.y > p.w { mask |= 8 }
+    if p.z < 0.0 { mask |= 16 }
+    if p.z > p.w { mask |= 32 }
+    mask
+}
+
+priv fn plane_distance(p: Vec4, plane: u32) -> f64 {
+    match plane {
+        1 => p.x.to_f64() + p.w.to_f64(),
+        2 => p.w.to_f64() - p.x.to_f64(),
+        4 => p.y.to_f64() + p.w.to_f64(),
+        8 => p.w.to_f64() - p.y.to_f64(),
+        16 => p.z.to_f64(),
+        _ => p.w.to_f64() - p.z.to_f64(),
+    }
+}
+
+@inline
+priv fn edge_mix(a: f32, b: f32, t: f64) -> f32 {
+    (a.to_f64() + (b.to_f64() - a.to_f64()) * t).to_f32()
+}
+
+// Choose endpoints identically for both faces, then interpolate from the nearer
+// endpoint. Starting 10 km away can lose the entire near-plane offset as t rounds to 1.
+priv fn intersect_edge(a: ClipVertex, b: ClipVertex, da: f64, db: f64, plane: u32) -> ClipVertex {
+    let first = if da <= -db { a } else { b }
+    let last = if da <= -db { b } else { a }
+    let t = da.min(-db) / (da - db)
+    let p = v4(
+        edge_mix(first.clip.x, last.clip.x, t),
+        edge_mix(first.clip.y, last.clip.y, t),
+        edge_mix(first.clip.z, last.clip.z, t),
+        edge_mix(first.clip.w, last.clip.w, t)
+    )
+    match plane {
+        1 => p.x = -p.w,
+        2 => p.x = p.w,
+        4 => p.y = -p.w,
+        8 => p.y = p.w,
+        16 => p.z = 0.0,
+        _ => p.z = p.w,
+    }
+    ClipVertex { clip: p, color: first.color.lerp(last.color, t.to_f32()), uv: first.uv.lerp(last.uv, t.to_f32()) }
+}
+
+priv fn clip_plane(input: [ClipVertex], mut output: [ClipVertex], plane: u32) -> u64 {
+    let prev = input[input.len() - 1]
+    let dp = plane_distance(prev.clip, plane)
+    let n: u64 = 0
+    for v in input {
+        let d = plane_distance(v.clip, plane)
+        if dp > 0.0 && d < 0.0 {
+            output[n] = intersect_edge(prev, v, dp, d, plane)
+            n += 1
+        } else if dp < 0.0 && d > 0.0 {
+            output[n] = intersect_edge(v, prev, d, dp, plane)
+            n += 1
+        }
+        if d >= 0.0 {
+            output[n] = v
+            n += 1
+        }
+        dp = d
+        prev = v
+    }
+    n
+}
+
+/// Clipping a convex polygon by a half-space adds at most one vertex.
+priv fn clip_triangle(a: ClipVertex, b: ClipVertex, c: ClipVertex, planes: u32, mut poly: [ClipVertex; 9]) -> u64 {
+    if planes & 64 != 0 { return 0 }
+    poly[0] = a
+    poly[1] = b
+    poly[2] = c
+    let scratch = [a; 9]
+    let n: u64 = 3
+    let plane: u32 = 1
+    while plane <= 32 {
+        if planes & plane != 0 {
+            n = clip_plane(poly[..n], mut scratch, plane)
+            if n < 3 { return 0 }
+            for i in 0..n { poly[i] = scratch[i] }
+        }
+        plane <<= 1
+    }
+    n
+}

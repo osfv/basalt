@@ -1,0 +1,71 @@
+namespace basalt.imports
+
+priv fn test_chunk(mut png: Vec<u8>, tag: str, data: [u8]) {
+    png.push_u32_be(data.len().to_u32())
+    let at = png.len()
+    png.push_bytes(tag)
+    png.push_bytes(data)
+    let crc = std.hash.crc32(png[at..png.len()])
+    png.push_u32_be(crc)
+}
+
+priv fn gray_png(width: u32, height: u32, depth: u8, interlace: u8, rows: [u8]) -> Vec<u8> {
+    let png: Vec<u8> = []
+    png.push_u64_be(PNG_SIGNATURE)
+    let header: Vec<u8> = []
+    header.push_u32_be(width)
+    header.push_u32_be(height)
+    header.push(depth)
+    header.push_u32_be(interlace.to_u32())
+    test_chunk(mut png, "IHDR", header)
+    let compressed = std.compress.deflate.deflate_zlib(rows)
+    let split = compressed.len() / 2
+    test_chunk(mut png, "IDAT", compressed[0..split])
+    test_chunk(mut png, "IDAT", compressed[split..compressed.len()])
+    test_chunk(mut png, "IEND", "")
+    png
+}
+
+test "grayscale PNG keeps low bytes across Sub and Up filters and split IDAT" {
+    let rows: Vec<u8> = [1, 18, 0, 0, 1, 2, 0, 255, 1, 255]
+    let grid = png_samples(gray_png(2, 2, 16, 0, rows))?
+    assert grid.divisor == 65535.0
+    assert grid.values[0] == 4608.0 && grid.values[1] == 4609.0
+    assert grid.values[2] == 4863.0 && grid.values[3] == 4864.0
+}
+
+test "8-bit PNG reconstructs each filter including Paeth and byte wrap" {
+    let rows: Vec<u8> = [0, 250, 5, 7, 1, 249, 13, 2, 2, 255, 1, 1, 3, 123, 137, 2, 4, 255, 1, 1]
+    let grid = png_samples(gray_png(3, 5, 8, 0, rows))?
+    assert grid.divisor == 255.0
+    for z in 0..5 {
+        assert grid.values[z * 3] == 250.0 - z.to_f32()
+        assert grid.values[z * 3 + 1] == 5.0 + z.to_f32()
+        assert grid.values[z * 3 + 2] == 7.0 + z.to_f32()
+    }
+}
+
+test "Adam7 skips empty passes and resets prediction at each pass" {
+    let rows: Vec<u8> = [
+        2, 0, 2, 2, 2, 8, 10, 2, 1, 3, 2, 8, 8,
+        2, 4, 5, 6, 7, 2, 8, 8, 8, 8,
+    ]
+    let grid = png_samples(gray_png(4, 4, 8, 1, rows))?
+    for i in 0..16 { assert grid.values[i] == i.to_f32() }
+}
+
+test "PNG rejects corrupt checksums, truncation, invalid dimensions, filters and inflate sizes" {
+    let rows: Vec<u8> = [0, 1, 2, 0, 3, 4]
+    let png = gray_png(2, 2, 8, 0, rows)
+    for i in 0..png.len() { assert (try png_samples(png[0..i])).is_err() }
+    png[29] ^= 1
+    assert (try png_samples(png)).is_err()
+    assert (try png_samples(gray_png(2, 2, 16, 0, rows))).is_err()
+    assert (try png_samples(gray_png(2, 2, 4, 0, rows))).is_err()
+    assert (try png_samples(gray_png(2, 2, 8, 2, rows))).is_err()
+    assert (try png_samples(gray_png(0xffff_ffff, 0xffff_ffff, 8, 0, rows))).is_err()
+    rows[0] = 5
+    assert (try png_samples(gray_png(2, 2, 8, 0, rows))).is_err()
+    rows.push(5)
+    assert (try png_samples(gray_png(2, 2, 8, 0, rows))).is_err()
+}

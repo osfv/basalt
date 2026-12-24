@@ -1,0 +1,131 @@
+namespace basalt
+
+priv fn patch_vertices(w: u64, h: u64) -> Vec<Vertex> {
+    let verts = Vec.with_capacity<Vertex>(w * h)
+    for z in 0..h {
+        for x in 0..w {
+            let y = ((x * 17 + z * 31) % 29).to_f32() / 4.0
+            let p = v3(x.to_f32(), y, z.to_f32())
+            verts.push(Vertex { position: p, normal: Vec3 { y: 1.0 }, uv: Vec2 {} })
+        }
+    }
+    verts
+}
+
+test "all mixed LODs leave full coverage including a partial southeast chunk" {
+    let vertices = patch_vertices(92, 63)
+    let g = Grid.new(vertices, 92, 63, 1.0)
+    let r = Raster.new(273, 186)
+    r.orthographic = true
+    let center = v3(45.5, 0.0, 31.0)
+    let m = orthographic(91.0, 62.0, 0.0, 30.0).mul(look_at(center.add(Vec3 { y: 20.0 }), center, Vec3 { z: -1.0 }))
+    for i in 0..10u64 {
+        for j in 0..g.chunks.len() {
+            g.chunks[j].step = 1u64 << ((i + j) % 5)
+            g.chunks[j].morph = if i >= 5 && g.chunks[j].step < 16 { ((i * 3 + j) % 7).to_f32() / 7.0 } else { 0.0 }
+        }
+        r.begin()
+        submit_grid(mut r, vertices, g, m, .Shaded)
+        r.draw(Texture.empty(), false)
+        for s in r.samples { assert s.depth > 0.0 }
+    }
+}
+
+test "neighboring chunks share identical positions along their common edge" {
+    let verts = patch_vertices(65, 73)
+    for vertex in mut verts {
+        vertex.uv = v2(vertex.position.x * 0.125, vertex.position.z * 0.125)
+    }
+    let g = Grid.new(verts, 65, 73, 1.0)
+    g.chunks[0].step = 8
+    g.chunks[0].morph = 0.7
+    let a = g.chunks[0]
+    let b = g.chunks[1]
+    let sa = neighbors(g, 0)
+    let sb = neighbors(g, 1)
+    for z in 0..33u64 {
+        let left = terrain_vertex(verts, 65, a, sa, 32, z - z % 8)
+        let right = terrain_vertex(verts, 65, b, sb, 32, z)
+        assert left.position == right.position && left.uv == right.uv
+        assert left.position.z * 0.125 == left.uv.y
+    }
+    select_lod(mut g, v3(16.0, 0.0, 16.0), 200.0, 12.0)
+    assert g.chunks[0].step == 1
+    assert g.chunks[5].step >= 2
+}
+
+test "a completed geomorph is pixel identical to the next coarser mesh" {
+    let v = patch_vertices(92, 63)
+    for p in mut v { p.color = p.position.scale(0.01) }
+    let g = Grid.new(v, 92, 63, 1.0)
+    let r = Raster.new(137, 97)
+    let center = v3(45.5, 0.0, 31.0)
+    let m = perspective(70.0, 137.0 / 97.0, 0.1, 200.0)
+        .mul(look_at(v3(25.0, 48.0, 86.0), center, Vec3 { y: 1.0 }))
+    for i in 0..4u64 {
+        for j in 0..g.chunks.len() {
+            g.chunks[j].step = 1u64 << ((i + j) % 5)
+            g.chunks[j].morph = if g.chunks[j].step == 16 { 0.0 } else { 0.43 }
+        }
+        for j in 0..g.chunks.len() {
+            g.chunks[j].step = 1u64 << i
+            g.chunks[j].morph = 1.0
+            r.begin()
+            submit_grid(mut r, v, g, m, .Shaded)
+            r.draw(Texture.empty(), false)
+            let before = r.samples.clone()
+            g.chunks[j].step *= 2
+            g.chunks[j].morph = 0.0
+            r.begin()
+            submit_grid(mut r, v, g, m, .Shaded)
+            r.draw(Texture.empty(), false)
+            assert r.stats.visible > 0
+            for k in 0..before.len() {
+                assert before[k].depth == r.samples[k].depth
+                assert before[k].color == r.samples[k].color
+            }
+        }
+    }
+}
+
+test "distance selector transitions continuously without retaining camera history" {
+    let g = Grid.new(patch_vertices(65, 33), 65, 33, 1.0)
+    select_lod(mut g, v3(-32.0, 0.0, 10.0), 16.0, 1.0)
+    assert g.chunks[0].step == 1 && g.chunks[0].morph == 0.0
+    select_lod(mut g, v3(-33.0, 0.0, 10.0), 16.0, 1.0)
+    assert g.chunks[0].step == 1 && g.chunks[0].morph == 0.5
+    select_lod(mut g, v3(-34.0, 0.0, 10.0), 16.0, 1.0)
+    assert g.chunks[0].step == 2 && g.chunks[0].morph == 0.0
+    select_lod(mut g, v3(-33.0, 0.0, 10.0), 16.0, 1.0)
+    assert g.chunks[0].step == 1 && g.chunks[0].morph == 0.5
+}
+
+test "wider outer cells keep independent strides and continuous seams on both axes" {
+    let v = patch_vertices(157, 125)
+    for vertex in mut v {
+        vertex.color = v3(vertex.position.x, 0.0, vertex.position.z)
+    }
+    let g = Grid.new(v, 157, 125, 1.0)
+    g.border = 32
+    let r = Raster.new(312, 248)
+    r.orthographic = true
+    let center = v3(78.0, 0.0, 62.0)
+    let m = orthographic(156.0, 124.0, 0.0, 30.0).mul(look_at(center.add(Vec3 { y: 20.0 }), center, Vec3 { z: -1.0 }))
+    let split = false
+    for phase in 0..28u64 {
+        select_lod(mut g, v3(-28.5 + phase.to_f32() * 8.0, 9.0, 63.0), 8.0, 1.0)
+        for c in g.chunks {
+            if std.num.min(c.max_x, c.step) != std.num.min(c.max_z, c.step) { split = true }
+        }
+        r.begin()
+        submit_grid(mut r, v, g, m, .Shaded)
+        r.draw(Texture.empty(), false)
+        for i in 0..r.samples.len() {
+            let s = r.samples[i]
+            assert s.depth > 0.0
+            assert (2.0 * s.color.x - 0.5 - (i % r.width).to_f32()).abs() < 0.005
+            assert (2.0 * s.color.z - 0.5 - (i / r.width).to_f32()).abs() < 0.005
+        }
+    }
+    assert split
+}

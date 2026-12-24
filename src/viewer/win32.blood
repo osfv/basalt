@@ -1,0 +1,248 @@
+namespace basalt_cli.viewer
+
+// Win64 uses 32-bit LONG and BOOL even in 64-bit processes. Handles,
+// WPARAM, LPARAM and LRESULT each occupy one 64-bit word.
+@repr(C)
+priv struct WindowClass {
+    size: u32
+    style: u32 = 0
+    callback: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    class_bytes: i32 = 0
+    window_bytes: i32 = 0
+    instance: u64
+    icon: u64 = 0
+    cursor: u64
+    background: u64 = 0
+    menu: u64 = 0
+    name: u64
+    small_icon: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Rect {
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Message {
+    window: u64 = 0
+    kind: u32 = 0
+    w: u64 = 0
+    l: i64 = 0
+    time: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Point { x: i32 = 0, y: i32 = 0 }
+
+@repr(C)
+@derive(Copy)
+priv struct Placement {
+    size: u32
+    flags: u32 = 0
+    command: u32 = 0
+    minimized: Point = Point {}
+    maximized: Point = Point {}
+    normal: Rect = Rect {}
+}
+
+@repr(C)
+@derive(Copy)
+priv struct MonitorInfo {
+    size: u32
+    monitor: Rect = Rect {}
+    work: Rect = Rect {}
+    flags: u32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawDevice {
+    page: u16 = 1
+    usage: u16 = 2
+    flags: u32 = 0
+    target: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct InputHeader {
+    kind: u32 = 0
+    size: u32 = 0
+    device: u64 = 0
+    param: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct MousePacket {
+    header: InputHeader = InputHeader {}
+    flags: u16 = 0
+    buttons: u32 = 0
+    raw_buttons: u32 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+    extra: u32 = 0
+}
+
+@target(os: "windows")
+priv extern service Win {
+    @c_symbol("basalt_window_proc")
+    fn proc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn error() -> u32 = "GetLastError"
+    fn register(wc: WindowClass) -> u16 = "RegisterClassExA"
+    fn unregister(name: std.ffi.CStr, instance: u64) -> i32 = "UnregisterClassA"
+    fn create(ex: u32, name: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32,
+        width: i32, height: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExA"
+    fn destroy(window: u64) -> i32 = "DestroyWindow"
+    fn load_cursor(instance: u64, resource: u64) -> u64 = "LoadCursorA"
+    fn default_proc(window: u64, kind: u32, w: u64, l: i64) -> i64 = "DefWindowProcA"
+    fn quit(status: i32) = "PostQuitMessage"
+    fn peek(mut msg: Message, window: u64, low: u32, high: u32, flags: u32) -> i32 = "PeekMessageA"
+    fn dispatch(msg: Message) -> i64 = "DispatchMessageA"
+    fn wait() -> i32 = "WaitMessage"
+    fn client_rect(window: u64, mut rect: Rect) -> i32 = "GetClientRect"
+    fn adjust_rect(mut rect: Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    fn system_dpi() -> u32 = "GetDpiForSystem"
+    fn window_dpi(window: u64) -> u32 = "GetDpiForWindow"
+    fn show(window: u64, command: i32) -> i32 = "ShowWindow"
+    fn is_window(window: u64) -> i32 = "IsWindow"
+    fn minimized(window: u64) -> i32 = "IsIconic"
+    fn focus() -> u64 = "GetFocus"
+    fn capture(window: u64) -> u64 = "SetCapture"
+    fn captured() -> u64 = "GetCapture"
+    fn release() -> i32 = "ReleaseCapture"
+    fn cursor(cursor: u64) -> u64 = "SetCursor"
+    fn clip(rect: Option<Rect>) -> i32 = "ClipCursor"
+    fn screen_point(window: u64, mut p: Point) -> i32 = "ClientToScreen"
+    fn post(window: u64, kind: u32, w: u64, l: i64) -> i32 = "PostMessageA"
+    fn get_placement(window: u64, mut pos: Placement) -> i32 = "GetWindowPlacement"
+    fn set_placement(window: u64, pos: Placement) -> i32 = "SetWindowPlacement"
+    fn monitor(window: u64, fallback: u32) -> u64 = "MonitorFromWindow"
+    fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoA"
+    fn get_long(window: u64, index: i32) -> i64 = "GetWindowLongPtrA"
+    fn set_long(window: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrA"
+    fn set_pos(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn register_devices(device: RawDevice, count: u32, size: u32) -> i32 = "RegisterRawInputDevices"
+    fn input_data(handle: i64, cmd: u32, mut data: MousePacket, mut size: u32, header_size: u32) -> u32 = "GetRawInputData"
+}
+
+priv const WM_MOVE: u32 = 0x0003
+priv const WM_SIZE: u32 = 0x0005
+priv const WM_SETFOCUS: u32 = 0x0007
+priv const WM_KILLFOCUS: u32 = 0x0008
+priv const WM_CLOSE: u32 = 0x0010
+priv const WM_QUIT: u32 = 0x0012
+priv const WM_ERASEBKGND: u32 = 0x0014
+priv const WM_CANCELMODE: u32 = 0x001f
+priv const WM_SETCURSOR: u32 = 0x0020
+priv const WM_INPUT: u32 = 0x00ff
+priv const WM_KEYDOWN: u32 = 0x0100
+priv const WM_KEYUP: u32 = 0x0101
+priv const WM_SYSKEYUP: u32 = 0x0105
+priv const WM_LBUTTONDOWN: u32 = 0x0201
+priv const WM_MOUSEWHEEL: u32 = 0x020a
+priv const WM_CAPTURECHANGED: u32 = 0x0215
+priv const WM_ENTERSIZEMOVE: u32 = 0x0231
+
+priv const OVERLAPPED: u32 = 0x00cf0000
+priv const STYLE: i32 = -16
+priv const USER_DATA: i32 = -21
+priv const RESET_INPUT: u32 = 0x8001
+priv const ARROW: u64 = 32512
+
+@target(os: "windows")
+@c_fn("basalt_window_proc")
+priv fn window_proc(window: u64, kind: u32, w: u64, l: i64) -> i64 needs { Win } {
+    match kind {
+        WM_CLOSE => {
+            Win.quit(0)
+            return 0
+        }
+        // Every presentation covers the client area. Erasing would flash white.
+        WM_ERASEBKGND => return 1
+        // Focus loss, cancellation, capture transfer, moving or resizing.
+        // These arrive synchronously, including inside the system's modal loop.
+        WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_ENTERSIZEMOVE => {
+            release_mouse(window)
+            let _ = Win.post(window, RESET_INPUT, 0, 0)
+        }
+        // A system snap or monitor change can move the client without
+        // entering the modal sizing loop. Its old screen-space clip is stale.
+        WM_MOVE | WM_SIZE => {
+            if mouse_active(window) { release_mouse(window) }
+        }
+        WM_SETFOCUS => { let _ = Win.post(window, RESET_INPUT, 0, 0) }
+        WM_SETCURSOR => {
+            if mouse_active(window) {
+                let _ = Win.cursor(0)
+                return 1
+            }
+        }
+        _ => ()
+    }
+    Win.default_proc(window, kind, w, l)
+}
+
+priv fn failed(operation: str) -> basalt.Error needs { Win } {
+    let code = Win.error()
+    basalt.Error { message: "$operation failed (Win32 error $code)" }
+}
+
+priv linear struct Window {
+    handle: u64
+    instance: u64
+}
+
+priv fn open(width: u64, height: u64) -> Window needs { Win } fails { basalt.Error } {
+    let instance = Win.module(0)
+    if instance == 0 { fail failed("GetModuleHandleW") }
+    let class_name = c"BasaltViewer"
+    let wc = WindowClass {
+        size: std.mem.size_of<WindowClass>().to_u32()
+        callback: Win.proc_address()
+        instance
+        cursor: Win.load_cursor(0, ARROW)
+        name: class_name.as_ptr()
+    }
+    if Win.register(wc) == 0 { fail failed("RegisterClassExA") }
+    errdefer { let _ = Win.unregister(class_name, instance) }
+    let rect = Rect {}
+    if Win.adjust_rect(mut rect, OVERLAPPED, 0, 0, Win.system_dpi()) == 0 {
+        fail failed("AdjustWindowRectExForDpi")
+    }
+    let work = screen_info(0)?.work
+    let extra_w = rect.right - rect.left
+    let extra_h = rect.bottom - rect.top
+    let available_w = std.num.max(work.right - work.left - extra_w - 32, 1)
+    let available_h = std.num.max(work.bottom - work.top - extra_h - 32, 1)
+    let (w, h) = fit(width, height, available_w.to_u64(), available_h.to_u64())
+    let outer_w = w.to_i32() + extra_w
+    let outer_h = h.to_i32() + extra_h
+    let x = work.left + (work.right - work.left - outer_w) / 2
+    let y = work.top + (work.bottom - work.top - outer_h) / 2
+    let handle = Win.create(0, class_name, c"Basalt", OVERLAPPED, x, y, outer_w, outer_h, 0, 0, instance, 0)
+    if handle == 0 { fail failed("CreateWindowExA") }
+    errdefer { let _ = Win.destroy(handle) }
+    if Win.register_devices(RawDevice { target: handle }, 1, std.mem.size_of<RawDevice>().to_u32()) == 0 {
+        fail failed("RegisterRawInputDevices")
+    }
+    Window { handle, instance }
+}
+
+priv fn close(move window: Window) needs { Win } {
+    let Window { handle, instance } = move window
+    release_mouse(handle)
+    let _ = Win.register_devices(RawDevice { flags: 1 }, 1, std.mem.size_of<RawDevice>().to_u32())
+    if Win.is_window(handle) != 0 { let _ = Win.destroy(handle) }
+    let _ = Win.unregister(c"BasaltViewer", instance)
+}

@@ -1,0 +1,14 @@
+/.blood/
+/.tools/
+/build/
+/captures/
+/basalt-*.png
+/frames/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.profraw
+*.profdata

@@ -1,0 +1,118 @@
+namespace basalt.imports
+
+// The NPY header is a Python literal. Accept only the three scalar-array
+// fields we use, without evaluating expressions or deserializing objects.
+@derive(Copy)
+priv struct NpyLayout {
+    width: u64
+    height: u64
+    big_endian: bool
+    column_major: bool
+}
+
+priv fn consume(header: str, mut at: u64, token: str) -> bool {
+    at = header.skip_bytes(at, std.text.is_ascii_space)
+    let bytes: [u8] = header
+    if !bytes[at..bytes.len()].starts_with(token) { return false }
+    at += token.len()
+    true
+}
+
+priv fn quoted(header: str, mut at: u64) -> str fails { basalt.Error } {
+    at = header.skip_bytes(at, std.text.is_ascii_space)
+    if at == header.len() || (header.byte(at) != '\'' && header.byte(at) != '"') {
+        fail invalid("expected a quoted NPY header string")
+    }
+    let quote = header.byte(at)
+    let start = at + 1
+    let end = std.bytes.find_byte(header, start, header.len(), quote)
+    if end == header.len() { fail invalid("unterminated NPY header string") }
+    at = end + 1
+    header[start..end]
+}
+
+priv fn dimension(header: str, mut at: u64) -> u64 fails { basalt.Error } {
+    let start = header.skip_bytes(at, std.text.is_ascii_space)
+    at = header.skip_bytes(start, std.text.is_ascii_digit)
+    std.num.parse_u64(header[start..at]) catch { _ => fail invalid("invalid NPY shape dimension") }
+}
+
+priv fn npy_layout(header: str) -> NpyLayout fails { basalt.Error } {
+    let at: u64 = 0
+    if !consume(header, mut at, "{") { fail invalid("expected an NPY header dictionary") }
+    let endian: Option<bool> = .None
+    let order: Option<bool> = .None
+    let width: u64 = 0
+    let height: u64 = 0
+    loop {
+        let key = quoted(header, mut at)?
+        if !consume(header, mut at, ":") { fail invalid("expected ':' after NPY header key") }
+        if key == "descr" && endian.is_none() {
+            let dtype = quoted(header, mut at)?
+            if dtype != "<f4" && dtype != "=f4" && dtype != ">f4" && dtype != "f4" {
+                fail invalid("expected a float32 NPY array")
+            }
+            endian = .Some(dtype == ">f4")
+        } else if key == "fortran_order" && order.is_none() {
+            if consume(header, mut at, "True") { order = .Some(true) }
+            else if consume(header, mut at, "False") { order = .Some(false) }
+            else { fail invalid("invalid NPY fortran_order value") }
+        } else if key == "shape" && width == 0 {
+            if !consume(header, mut at, "(") { fail invalid("expected an NPY shape tuple") }
+            height = dimension(header, mut at)?
+            if !consume(header, mut at, ",") { fail invalid("expected a two-dimensional NPY shape") }
+            width = dimension(header, mut at)?
+            let _ = consume(header, mut at, ",")
+            if !consume(header, mut at, ")") { fail invalid("expected a two-dimensional NPY shape") }
+            validate_size(width, height)?
+        } else {
+            fail invalid("unexpected or repeated NPY header field")
+        }
+        let comma = consume(header, mut at, ",")
+        if consume(header, mut at, "}") { break }
+        if !comma { fail invalid("expected a comma between NPY header fields") }
+    }
+    if header.skip_bytes(at, std.text.is_ascii_space) != header.len() { fail invalid("trailing NPY header data") }
+    if width == 0 { fail invalid("missing NPY shape") }
+    let .Some(big_endian) = endian else { fail invalid("missing NPY dtype") }
+    let .Some(column_major) = order else { fail invalid("missing NPY fortran_order") }
+    NpyLayout { width, height, big_endian, column_major }
+}
+
+priv fn npy_samples(data: [u8]) -> Samples fails { basalt.Error } {
+    if data.len() < 12 || data[0] != 0x93 || !data[1..6].eq("NUMPY") {
+        fail invalid("missing NPY signature or header")
+    }
+    if data[6] < 1 || data[6] > 3 || data[7] != 0 { fail invalid("unsupported NPY version") }
+    let start: u64 = if data[6] == 1 { 10 } else { 12 }
+    let n = if start == 10 {
+        std.bytes.load_u16_le(data, 8).to_u64()
+    } else {
+        std.bytes.load_u32_le(data, 8).to_u64()
+    }
+    if n == 0 || n > 65_536 || n > data.len() - start || data[start + n - 1] != '\n' {
+        fail invalid("invalid NPY header length or terminator")
+    }
+    let header = std.text.from_utf8_slice(data[start..start + n]) catch {
+        _ => fail invalid("invalid NPY header encoding"),
+    }
+    let layout = npy_layout(header)?
+    let count = layout.width * layout.height
+    if data.len() - start - n != count * 4 { fail invalid("NPY data length does not match shape") }
+    let values = Vec.filled<f32>(count, 0.0)
+    for i in 0..count {
+        let at = start + n + 4 * i
+        let bits = if layout.big_endian {
+            std.bytes.load_u32_be(data, at)
+        } else {
+            std.bytes.load_u32_le(data, at)
+        }
+        let value = std.f32.from_bits(bits)
+        if !value.is_finite() || value < 0.0 || value > 1.0 {
+            fail invalid("Talus NPY sample $i must be finite and in [0, 1]")
+        }
+        let dst = if layout.column_major { (i % layout.height) * layout.width + i / layout.height } else { i }
+        values[dst] = value
+    }
+    Samples { width: layout.width, height: layout.height, divisor: 1.0, values }
+}

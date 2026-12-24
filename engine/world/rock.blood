@@ -1,0 +1,110 @@
+namespace basalt
+
+// A small repeating volume gives the rock a cross-section at any angle.
+// The last layer on each axis repeats the first so eight adjacent reads
+// always cover the trilinear footprint, even at the wrap.
+priv const ROCK_PERIOD: u64 = 64
+priv const ROCK_ROW: u64 = ROCK_PERIOD + 1
+priv const ROCK_SLICE: u64 = ROCK_ROW * ROCK_ROW
+
+// Six jittered cells per axis and one extra on both sides for neighbours.
+priv fn nuclei(seed: u32) -> Vec<Vec3> {
+    let points = Vec.with_capacity<Vec3>(512)
+    for k in 0..8u64 {
+        for j in 0..8u64 {
+            for i in 0..8u64 {
+                let x = (i % 6 + 6 * (j % 6)).to_u32()
+                let y = (k % 6).to_u32()
+                let shift = v3(lattice(x, y, 63, seed), lattice(x, y, 63, seed ^ 887), lattice(x, y, 63, seed ^ 1123))
+                let center = v3(i.to_f32() + 0.5, j.to_f32() + 0.5, k.to_f32() + 0.5)
+                points.push(center.add(shift.scale(0.39)))
+            }
+        }
+    }
+    points
+}
+
+priv fn fracture(points: [Vec3], p: Vec3, i: u64, j: u64, k: u64) -> f32 {
+    let first = 100.0f32
+    let second = first
+    let slope = 0.0f32
+    let start = k * 64 + j * 8 + i
+    for z in 0..3u64 {
+        for y in 0..3u64 {
+            let base = start + z * 64 + y * 8
+            for x in 0..3u64 {
+                let offset = p.sub(points[base + x])
+                let d = offset.dot(offset)
+                if d < first {
+                    second = first
+                    first = d
+                    slope = 0.22 * offset.x + 0.28 * offset.y - 0.09 * offset.z
+                } else { second = second.min(d) }
+            }
+        }
+    }
+    // Neighbouring cells meet where the two squared distances agree.
+    let gap = second - first
+    let seam = 1.0 - ramp(0.0, 0.145, gap)
+    let lip = 1.0 - ramp(0.0, 0.18, (gap - 0.18).abs())
+    slope + 0.12 * lip - 0.56 * seam + 0.040
+}
+
+priv fn rock_volume(seed: u32, wind: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let points = nuclei(seed)
+    let voxels = Vec.filled<f32>(ROCK_SLICE * ROCK_ROW, 0.0)
+    let pixels = voxels.slice_mut(0, voxels.len())
+    let factor = 1.0 / ROCK_PERIOD.to_f32()
+    std.tasks.par_for_chunks_mut(mut pixels, ROCK_SLICE) { k, mut slice =>
+        let z = (k % ROCK_PERIOD).to_f32() * factor
+        for j in 0..ROCK_ROW {
+            let y = (j % ROCK_PERIOD).to_f32() * factor
+            for i in 0..ROCK_ROW {
+                let x = (i % ROCK_PERIOD).to_f32() * factor
+                let a = field(wind, x + z, y)
+                let b = field(wind, z - y, x + 0.42)
+                let c = field(wind, y - x, z + 0.17)
+                let q = v3(x, y, z).scale(6.0)
+                let p = q.add(v3(1.0, 1.0, 1.0)).add(v3(a, b, c).scale(0.18))
+                let joint = fracture(points, p, q.x.to_u64(), q.y.to_u64(), q.z.to_u64())
+                slice[j * ROCK_ROW + i] = joint + 0.26 * a + 0.22 * b + 0.23 * c
+            }
+        }
+    }
+    voxels
+}
+
+@inline(always)
+priv fn rock_layer(data: [f32], i: u64, x: f32, y: f32) -> f32 {
+    let a = mix(data[i], data[i + 1], x)
+    let b = mix(data[i + ROCK_ROW], data[i + ROCK_ROW + 1], x)
+    mix(a, b, y)
+}
+
+@inline(always) @overflow(wrap)
+priv fn rock_sample(data: [f32], p: Vec3) -> f32 {
+    let x = p.x.floor()
+    let y = p.y.floor()
+    let z = p.z.floor()
+    let i = x.to_i64().to_u64() & (ROCK_PERIOD - 1)
+    let j = y.to_i64().to_u64() & (ROCK_PERIOD - 1)
+    let k = z.to_i64().to_u64() & (ROCK_PERIOD - 1)
+    let index = i + j * ROCK_ROW + k * ROCK_SLICE
+    let a = rock_layer(data, index, p.x - x, p.y - y)
+    let b = rock_layer(data, index + ROCK_SLICE, p.x - x, p.y - y)
+    mix(a, b, p.z - z)
+}
+
+// Keep grain aligned with the world as the camera moves. Each octave
+// disappears before its voxels become smaller than the pixel footprint.
+priv fn rock_detail(data: [f32], p: Vec3, width: f32) -> f32 {
+    let q = v3(p.x + 0.24 * p.z, 1.55 * p.y + 0.30 * p.x - 0.37 * p.z, p.z - 0.27 * p.x)
+    let base = rock_sample(data, q.scale(5100.0))
+    let small = rock_sample(data, v3(q.z, q.y + 0.38 * q.z, -q.x).scale(19600.0))
+    let detail = base * 0.80 + 0.83 * small * (1.0 - ramp(0.000024, 0.00008, width))
+    if width < 0.000022 {
+        let chips = rock_sample(data, v3(q.y, q.x, q.z).scale(73000.0))
+        detail += 0.62 * chips * (1.0 - ramp(0.000005, 0.000022, width))
+    }
+    detail
+}

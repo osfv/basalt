@@ -1,0 +1,47 @@
+namespace basalt
+
+test "dense shading preserves non-square terrain geometry and matches source texel centres" {
+    let h = Heightfield {
+        width: 4, height: 3, dx: 16.0, dz: 12.0, sea: 0.0
+        heights: [2.0, 3.0, 4.0, 1.0, 2.0, 14.0, 17.0, 7.0, 0.0, 2.0, 6.0, 5.0]
+    }
+    let env = Habitat { preset: .Alpine, seed: 42, sea: 0.0, relief: 20.0, size: 48.0, light: lighting(.Golden) }
+    let (vertices, texture) = provide { std.tasks.PoolTasks } { detailed_surface(h, env) }
+    let sunlight = visibility(h, env.light.sun)
+    assert vertices.len() == h.heights.len()
+    assert texture.width > h.width && texture.height > h.height
+    assert (texture.width - 1) * 2 == (texture.height - 1) * 3
+    for i in 0..vertices.len() {
+        let v = vertices[i]
+        let source = grid_vertex(h, i % h.width, i / h.width, env, sunlight[i])
+        assert v.position == source.position && v.normal == source.normal
+        assert v.color == v3(1.0, 1.0, 1.0)
+        assert texture.sample(v.uv).sub(source.color).length() < 0.00001
+    }
+    let (_, serial) = provide { std.tasks.Tasks.Deterministic } { detailed_surface(h, env) }
+    assert serial.texels == texture.texels
+}
+
+test "dense shading bounds the longest axis and keeps narrow grids proportional" {
+    for n in 2..512 {
+        let step = texture_step(2, n)
+        assert step >= 2 && step <= 32
+        assert step == texture_step(n, 2) && step == texture_step(n, n)
+        assert (n - 1) * step + 1 <= 1025
+    }
+}
+
+test "rock volume interpolates through all three wrap planes and across negative coordinates" {
+    let a = provide { std.tasks.PoolTasks } { patterns(42) }
+    let b = provide { std.tasks.Tasks.Deterministic } { patterns(42) }
+    assert a.rock == b.rock
+    let edge = ROCK_PERIOD.to_f32()
+    for axis in [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)] {
+        let p = axis.scale(-0.25)
+        let left = rock_sample(a.rock, axis.scale(-1.0))
+        let right = rock_sample(a.rock, Vec3 {})
+        assert rock_sample(a.rock, p) == rock_sample(a.rock, p.add(axis.scale(edge)))
+        assert (rock_sample(a.rock, p) - mix(left, right, 0.75)).abs() < 1e-6
+        assert left != right
+    }
+}

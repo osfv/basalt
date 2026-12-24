@@ -1,0 +1,139 @@
+namespace basalt.imports
+
+/// Width and height describe raw samples. Use zero for both to take the size from the file or metadata.
+/// Explicit scale overrides use meters, including an additive offset at normalized height zero.
+pub struct Options {
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub metadata: str = ""
+    pub offset: Option<f32> = .None
+    pub elevation: Option<f32> = .None
+    pub sea: Option<f32> = .None
+    pub spacing: Option<f32> = .None
+}
+
+priv const MAX_SAMPLES: u64 = 4_198_401
+
+// A float32 can hold a uint16 exactly. Keep integer samples intact until the
+// final conversion to meters, including when a large datum must be subtracted.
+priv struct Samples {
+    width: u64
+    height: u64
+    divisor: f64
+    values: Vec<f32>
+}
+
+priv fn invalid(move message: str) -> basalt.Error { basalt.Error { message } }
+
+priv fn validate_size(width: u64, height: u64) fails { basalt.Error } {
+    if width < 2 || height < 2 || width > 8192 || height > 8192 || width * height > MAX_SAMPLES {
+        fail invalid("invalid grid ${width}x$height (2 to 8192 per axis, up to $MAX_SAMPLES samples)")
+    }
+}
+
+priv fn raw_samples(data: [u8], width: u64, height: u64) -> Samples fails { basalt.Error } {
+    if width == 0 || height == 0 { fail invalid("RAW and R16 need --size WIDTHxHEIGHT or a Talus sidecar") }
+    validate_size(width, height)?
+    let count = width * height
+    if data.len() != count * 2 {
+        fail invalid("expected ${count * 2} bytes for a ${width}x$height little-endian uint16 grid, got ${data.len()}")
+    }
+    let values = Vec.with_capacity<f32>(count)
+    for i in 0..count {
+        values.push(std.bytes.load_u16_le(data, 2 * i).to_f32())
+    }
+    Samples { width, height, divisor: 65535.0, values }
+}
+
+priv fn spacing(width: u64, height: u64, info: Metadata, opts: Options) -> f32 fails { basalt.Error } {
+    let count = (width - 1).to_f64()
+    let step: f64 = if width == 65 && height == 65 { 63.0 } else { 64.0 }
+    if info.extent is .Some(extent) {
+        if !(extent > 0.0 && extent.is_finite()) { fail invalid("invalid extent_m") }
+        step = extent / width.to_f64()
+    }
+    if info.cell is .Some(cell) {
+        if !(cell > 0.0 && cell.is_finite()) { fail invalid("invalid cell_size_m") }
+        step = cell
+    }
+    if info.footprint is .Some(footprint) {
+        if !(footprint > 0.0 && footprint.is_finite()) { fail invalid("invalid footprint_m") }
+        if info.cell.is_some() && (step * count - footprint).abs() > (footprint * 0.001).max(0.01) {
+            fail invalid("footprint_m and cell_size_m disagree with the grid dimensions")
+        }
+        step = footprint / count
+    }
+    if opts.spacing is .Some(s) { step = s.to_f64() }
+    // CLI spacing is f32. Its representation of 0.0001 is slightly below the f64 literal.
+    if !(step >= 0.0001f32.to_f64() && step * std.num.max(width - 1, height - 1).to_f64() <= 100_000_000.0) {
+        fail invalid("invalid cell spacing or terrain span")
+    }
+    step.to_f32()
+}
+
+priv fn to_heightfield(move samples: Samples, info: Metadata, opts: Options) -> basalt.Heightfield fails { basalt.Error } {
+    let Samples { width, height, divisor, values } = samples
+    if (info.width != 0 && (width != info.width || height != info.height))
+        || (opts.width != 0 && (width != opts.width || height != opts.height)) {
+        fail invalid("grid dimensions ${width}x$height conflict with --size or Talus metadata")
+    }
+    let dx = spacing(width, height, info, opts)?
+    let default_span: f64 = if info.legacy { 1200.0 } else { 9500.0 }
+    let earth = (info.span ?? default_span) == 9500.0
+    let low = info.minimum ?? (if earth { -500.0 } else { 0.0 })
+    let range = info.span ?? ((info.maximum ?? (low + default_span)) - low)
+    if info.maximum is .Some(top) && (top - low - range).abs() > 0.001 {
+        fail invalid("max_elevation_m conflicts with the vertical range")
+    }
+    let base = if opts.offset is .Some(value) { value.to_f64() } else { low }
+    let span = if opts.elevation is .Some(value) { value.to_f64() } else { range }
+    if !(base.abs() <= 100_000_000.0 && span > 0.0 && span <= 100_000_000.0) {
+        fail invalid("invalid elevation range or offset")
+    }
+    let scale = span / divisor
+    // A one-ULP step can still collapse adjacent codes at exact half-way ties.
+    // Test the rounded calibration directly (at most 65536 integer levels).
+    // For normalized float32 NPY data, divisor is 1 and this checks only the endpoints.
+    let previous = base.to_f32()
+    for i in 1..=divisor.to_u64() {
+        let next = (base + i.to_f64() * scale).to_f32()
+        if next <= previous {
+            fail invalid("the elevation range is too small to preserve sample precision at this offset")
+        }
+        previous = next
+    }
+
+    let water = info.sea ?? (if earth { 500.5 / 9500.0 } else if info.legacy { 0.2 } else { 0.0 })
+    if !(water >= 0.0 && water <= 1.0) { fail invalid("sea_level must be in [0, 1]") }
+    let sea = opts.sea ?? (info.sea_m ?? (base + span * water)).to_f32()
+    if !(sea.abs() <= 100_000_000.0) { fail invalid("invalid sea level in meters") }
+    for value in mut values { value = (base + value.to_f64() * scale).to_f32() }
+    basalt.Heightfield { width, height, dx, dz: dx, sea, heights: values }
+}
+
+/// Load a grayscale PNG, little-endian uint16 RAW/R16, or normalized float32 NPY.
+/// Use matching Talus JSON when available. Preserve physical units and row order.
+pub fn load_grid(path: str, opts: Options) -> basalt.Heightfield needs { std.sys.Fs } fails { basalt.Error } {
+    let extension = std.path.extension_in(std.path.host_flavor(), path) catch {
+        _ => fail invalid("missing heightmap extension"),
+    }
+    let format = match extension.ascii_lower_str() {
+        "png" => "png16",
+        "raw" | "r16" => "r16",
+        "npy" => "npy",
+        _ => fail invalid("unsupported heightmap format. Use PNG, R16, RAW or NPY"),
+    }
+    if opts.width != 0 || opts.height != 0 { validate_size(opts.width, opts.height)? }
+    let info = metadata(path, opts, format)?
+    let data = read_file(path, 67_108_864)?
+    let samples = if format == "png16" {
+        png_samples(data.view_of())?
+    } else if format == "npy" {
+        npy_samples(data.view_of())?
+    } else {
+        let w = if opts.width == 0 { info.width } else { opts.width }
+        let h = if opts.height == 0 { info.height } else { opts.height }
+        raw_samples(data.view_of(), w, h)?
+    }
+    to_heightfield(move samples, info, opts)?
+}

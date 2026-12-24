@@ -1,0 +1,110 @@
+namespace basalt_cli.viewer
+
+priv struct Session {
+    nav: Navigation
+    input: Input = Input {}
+    hud: Hud = Hud {}
+    saved: Option<Windowed> = .None
+    screenshot: bool = false
+    reset_time: bool = true
+}
+
+priv fn navigation(extent: f32, cinematic: bool) -> Navigation {
+    Navigation { speed: extent * 0.075, rig: if cinematic { .Cinematic } else { .Fly } }
+}
+
+priv fn toggle_overlay(mut hud: Hud, overlay: Overlay) {
+    hud.overlay = if hud.overlay == overlay { .Off } else { overlay }
+    reset_meter(mut hud)
+    hud.remaining = 0.0
+}
+
+priv fn shortcut(mut session: Session, mut engine: basalt.Engine, key: u64) {
+    match key {
+        VK_TAB => toggle_overlay(mut session.hud, .Stats)
+        VK_F1 => toggle_overlay(mut session.hud, .Controls)
+        VK_F2 => engine.mode = .Shaded
+        VK_F3 => engine.mode = .Wireframe
+        VK_F4 => engine.mode = .Normals
+        VK_F5 => engine.mode = .Depth
+        VK_F6 => engine.mode = .Elevation
+        'P' => session.screenshot = true
+        'O' => {
+            session.input = Input {}
+            toggle_orbit(mut session.nav, mut engine.camera, engine.focus, engine.extent)
+        }
+        'C' => {
+            session.input = Input {}
+            session.nav.phase = 0.0
+            session.reset_time = true
+            session.nav.rig = if session.nav.rig == .Cinematic { .Fly } else { .Cinematic }
+        }
+        'R' => {
+            session.input = Input {}
+            engine.camera = engine.home
+            session.nav = navigation(engine.extent, false)
+        }
+        _ => ()
+    }
+}
+
+priv fn mouse_packet(handle: i64, mut input: Input) needs { Win } fails { basalt.Error } {
+    let packet = MousePacket {}
+    let size = std.mem.size_of<MousePacket>().to_u32()
+    let rid_input: u32 = 0x10000003
+    let bytes = Win.input_data(handle, rid_input, mut packet, mut size, std.mem.size_of<InputHeader>().to_u32())
+    if bytes == std.u32.MAX { fail failed("GetRawInputData") }
+    if bytes == std.mem.size_of<MousePacket>() && packet.header.kind == 0 {
+        pointer(mut input, packet)
+    }
+}
+
+priv fn poll(handle: u64, mut session: Session, mut engine: basalt.Engine) -> bool
+    needs { Win } fails { basalt.Error } {
+    let msg = Message {}
+    while Win.peek(mut msg, 0, 0, 0, 1) != 0 {
+        if msg.kind == WM_QUIT { return false }
+        if msg.window != handle {
+            let _ = Win.dispatch(msg)
+            continue
+        }
+        match msg.kind {
+            RESET_INPUT => {
+                session.input = Input {}
+                session.reset_time = true
+            }
+            WM_KEYDOWN => {
+                if Win.focus() != handle { continue }
+                key_event(mut session.input, msg.w, true)
+                // Bit 30 marks repeats. Held keys should never retrigger toggles.
+                if msg.l & 0x40000000 != 0 { continue }
+                match msg.w {
+                    VK_ESCAPE => {
+                        if !mouse_active(handle) { return false }
+                        release_mouse(handle)
+                    }
+                    'F' => {
+                        fullscreen(handle, mut session.saved)?
+                        session.reset_time = true
+                    }
+                    _ => shortcut(mut session, mut engine, msg.w)
+                }
+            }
+            WM_KEYUP | WM_SYSKEYUP => key_event(mut session.input, msg.w, false)
+            WM_LBUTTONDOWN => grab_mouse(handle)?
+            WM_MOUSEWHEEL => {
+                if Win.focus() == handle {
+                    wheel(mut session.nav, (msg.w >> 16).to_i16(), engine.extent)
+                    notify(mut session.hud, "Flight speed   ${decimal(session.nav.speed)} m/s")
+                }
+            }
+            // Foreground WM_INPUT still belongs to DefWindowProc for cleanup.
+            WM_INPUT => {
+                defer { let _ = Win.dispatch(msg) }
+                if mouse_active(handle) { mouse_packet(msg.l, mut session.input)? }
+            }
+            _ => { let _ = Win.dispatch(msg) }
+        }
+    }
+    Win.is_window(handle) != 0
+}

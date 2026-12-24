@@ -1,0 +1,67 @@
+namespace basalt.terrain
+
+@derive(Copy, Eq)
+pub enum Preset { Alpine, Volcanic, Coastal, Highlands, Badlands }
+
+/// Grid dimensions count samples, including both ends of each axis.
+/// Scale is the side of the square in metres. Elevation scales the relief
+/// above and below sea level. The generator preserves the sampled extrema.
+/// Positive erosion enables runoff before the requested thermal passes.
+/// Smoothing blends the final surface toward its local Gaussian average.
+@derive(Copy)
+pub struct Config {
+    pub preset: Preset = .Alpine
+    pub seed: u64 = 42
+    pub width: u64 = 512
+    pub height: u64 = 512
+    pub scale: f32 = 12000.0
+    pub elevation: f32 = 2600.0
+    pub persistence: f32 = 0.53
+    pub lacunarity: f32 = 2.08
+    pub erosion: u64 = 4
+    pub smoothing: f32 = 0.12
+}
+
+priv fn validate(c: Config) fails { basalt.Error } {
+    if c.width < 2 || c.width > 2048 || c.height < 2 || c.height > 2048 {
+        fail basalt.Error { message: "Each terrain grid dimension must be between 2 and 2048." }
+    }
+    if !(c.scale >= 1.0 && c.scale <= 1000000.0 && c.elevation >= 1.0 && c.elevation <= 1000000.0) {
+        fail basalt.Error { message: "Terrain scale and elevation must each be between 1 and 1000000 metres." }
+    }
+    if !(c.persistence >= 0.0 && c.persistence <= 1.0 && c.lacunarity >= 1.0 && c.lacunarity <= 4.0) {
+        fail basalt.Error { message: "Use persistence from 0 to 1 and lacunarity from 1 to 4." }
+    }
+    if c.erosion > 64 || !(c.smoothing >= 0.0 && c.smoothing <= 1.0) {
+        fail basalt.Error { message: "Use 0 to 64 erosion passes and smoothing from 0 to 1." }
+    }
+}
+
+/// Sample the continuous unweathered surface in metres, including beyond the
+/// central [-0.5, 0.5] square. Coordinates are fractions of the world scale.
+pub fn elevation_at(c: Config, x: f32, z: f32) -> f32 {
+    c.elevation * landform(c, x, z)
+}
+
+/// Generate heights in metres. Rows run from -Z to +Z, columns from -X to +X.
+pub fn generate(c: Config) -> basalt.Heightfield needs { std.tasks.Tasks } fails { basalt.Error } {
+    validate(c)?
+    let width = c.width
+    let height = c.height
+    let du = 1.0 / (width - 1).to_f32()
+    let dv = 1.0 / (height - 1).to_f32()
+    let dx = c.scale * du
+    let dz = c.scale * dv
+    let heights = Vec.filled<f32>(width * height, 0.0)
+    let cells = heights.slice_mut(0, width * height)
+    std.tasks.par_for_chunks_mut(mut cells, width) { row, mut samples =>
+        let z = row.to_f32() * dv - 0.5
+        for col in 0..width {
+            let x = col.to_f32() * du - 0.5
+            samples[col] = elevation_at(c, x, z)
+        }
+    }
+    if c.erosion > 0 { incise(mut heights, c, dx, dz) }
+    weather(mut heights, c, dx, dz)
+    basalt.Heightfield { width, height, dx, dz, sea: 0.0, heights }
+}

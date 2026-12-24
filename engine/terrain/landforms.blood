@@ -1,0 +1,122 @@
+namespace basalt.terrain
+
+@inline
+priv fn square(x: f32) -> f32 { x * x }
+
+@inline
+priv fn smooth_max(a: f32, b: f32, radius: f32) -> f32 {
+    let t = (radius - (a - b).abs()).max(0.0)
+    a.max(b) + 0.25 * t * t / radius
+}
+
+@inline
+priv fn smooth(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@derive(Copy)
+priv struct Relief {
+    priv x: f32
+    priv z: f32
+    priv uplift: f32
+    priv ridges: f32
+    priv detail: f32
+}
+
+// A transverse range with two forward spurs. Glacial excavation cuts
+// through the spurs, deepening towards the centre of the lake.
+priv fn alpine(p: Relief) -> f32 {
+    let x = p.x
+    let z = p.z
+    let crest = 0.91 - 3.6 * (z + 0.15 + 0.22 * x).abs() - 1.25 * (x - 0.07).abs()
+    let divide = 0.66 - 2.7 * (z + 0.38 - 0.12 * x).abs()
+    let west = 0.56 - 2.6 * (x + 0.185 + 0.22 * z).abs() - 1.08 * (z - 0.04).abs()
+    let east = 0.44 - 2.4 * (x - 0.205 + 0.16 * z).abs() - 0.84 * (z - 0.08).abs()
+    let range = smooth_max(crest, divide, 0.18)
+    let spurs = smooth_max(west, east, 0.12)
+    let base = smooth_max(smooth_max(range, spurs, 0.20), 0.11, 0.22)
+    let h = base + 0.23 * p.uplift + (0.09 + 0.25 * base) * p.ridges + 0.045 * p.detail
+    let axis = x - 0.015 - 0.04 * z
+    let cut = smooth(-0.115, 0.065, z) * (1.0 - smooth(0.0, 0.155, axis.abs()))
+    let floor = -0.035 + 0.92 * square(z - 0.175) + 0.055 * p.uplift + 0.043 * p.ridges + 0.008 * p.detail
+    h + (floor - h) * cut
+}
+
+priv fn volcanic(p: Relief, x: f32, z: f32, seed: u64) -> f32 {
+    let u = 0.72 * x + 0.28 * p.x - 0.035
+    let v = 0.72 * z + 0.28 * p.z + 0.09
+    let radius = (u * u + v * v).sqrt()
+    let apron = smooth(0.045, 0.13, radius) * (1.0 - smooth(0.15, 0.36, radius))
+    // Angular coordinates keep gullies pointing away from the vent.
+    let inv = 1.0 / radius.max(0.01)
+    let gullies = noise(seed, u * inv * 4.1, v * inv * 4.1).abs()
+    let cone = 0.96 * square((1.0 - 2.95 * (radius - 0.048)).clamp(0.0, 1.0))
+    let caldera = 0.43 * (1.0 - smooth(0.013, 0.05, radius))
+    let plain = 0.04 + 0.12 * p.uplift + 0.065 * p.ridges
+    let mountain = cone - caldera - 0.094 * gullies * apron + 0.065 * p.ridges
+    smooth_max(mountain, plain, 0.15) + 0.029 * p.detail
+}
+
+priv fn coastal(p: Relief) -> f32 {
+    let shore = 0.54 * p.x - 0.37 * p.z + 0.29 * p.uplift + 0.045 * p.ridges
+    let cliff = smooth(0.006, 0.11, shore)
+    let inland = smooth(0.015, 0.32, shore)
+    let rock = 0.22 + 0.16 * p.ridges + 0.025 * p.detail
+    shore * 0.27 + 0.042 * cliff + inland * rock + 0.014 * p.detail
+}
+
+priv fn highlands(p: Relief) -> f32 {
+    let escarpment = 0.29 - 0.79 * (p.z + 0.19 + 0.64 * p.x).abs()
+    let moor = smooth_max(escarpment, 0.072, 0.14)
+    let loch = 1.0 - smooth(0.0, 0.12, (p.x + 0.38 * p.z).abs())
+    moor + 0.22 * p.uplift + 0.036 * p.ridges + 0.009 * p.detail - 0.097 * loch
+}
+
+priv fn badlands(p: Relief) -> f32 {
+    let canyon = smooth(0.012, 0.22, (p.x - 0.045 + 0.32 * p.z).abs())
+    let rock = 0.22 * p.uplift + 0.055 * p.ridges + 0.29 * canyon - 0.12 * p.z
+    let shelf = 0.09 * smooth(0.12, 0.15, rock) + 0.14 * smooth(0.28, 0.32, rock)
+    let floodplain = 0.026 + 0.012 * p.uplift
+    let mesa = 0.34 * rock + shelf + 0.045 * p.ridges
+    smooth_max(mesa, floodplain, 0.035) + 0.007 * p.detail
+}
+
+// Two intersecting joint sets. The offset in the strike direction follows
+// the larger folds, so the same vein continues round a ridge into the next face.
+priv fn outcrop(seed: u64, p: Relief, h: f32, power: f32) -> f32 {
+    let u = p.x + 0.009 * p.detail
+    let v = p.z + 0.013 * p.ridges
+    let a = sample(seed ^ 83, 68.0 * u + 2.4 * h, 55.0 * v - 4.3 * h)
+    let b = sample(seed ^ 119, 124.0 * v + 3.8 * h, 134.0 * u + 0.44 * a)
+    let c = sample(seed ^ 149, 301.0 * u + 0.22 * b, 262.0 * v - 13.0 * h)
+    let fracture = (0.32 - a.abs()) + 0.46 * b + 0.25 * (0.32 - c.abs())
+    let mask = smooth(0.005, 0.21, h) * (0.75 + 0.42 * p.uplift + 0.43 * p.ridges)
+    h + power * mask * fracture
+}
+
+priv fn landform(c: Config, x: f32, z: f32) -> f32 {
+    let seed = c.seed ^ match c.preset {
+        .Alpine => 0u64,
+        .Volcanic => 831,
+        .Coastal => 1597,
+        .Highlands => 2943,
+        .Badlands => 3299,
+    }
+    let u = x + 0.056 * fractal(c, seed, 3.5 * x + 1.6, 3.5 * z, 3, false)
+    let v = z + 0.056 * fractal(c, seed ^ 101, 3.5 * x, 3.5 * z + 4.7, 3, false)
+    let p = Relief {
+        x: u
+        z: v
+        uplift: fractal(c, seed ^ 223, 2.9 * u, 2.9 * v, 4, false)
+        ridges: fractal(c, seed ^ 317, 4.7 * u, 4.7 * v, 6, true) - 0.4
+        detail: fractal(c, seed ^ 409, 21.0 * x, 21.0 * z, 4, false)
+    }
+    match c.preset {
+        .Alpine => outcrop(seed, p, alpine(p), 0.025) - 0.042,
+        .Volcanic => outcrop(seed, p, volcanic(p, x, z, seed), 0.014),
+        .Coastal => outcrop(seed, p, coastal(p), 0.014),
+        .Highlands => outcrop(seed, p, highlands(p), 0.006),
+        .Badlands => outcrop(seed, p, badlands(p), 0.008),
+    }
+}

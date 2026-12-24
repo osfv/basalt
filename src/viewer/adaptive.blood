@@ -1,0 +1,65 @@
+namespace basalt_cli.viewer
+
+// Sixteenths keep both dimensions stable across small timing changes. Limit
+// the reduction to half per axis, even if geometry is the bottleneck.
+priv const FULL_SCALE: u64 = 16
+priv const HALF_SCALE: u64 = 8
+priv const FRAME_BUDGET: f32 = 1.0 / 30.0
+
+@derive(Copy)
+priv struct Adaptive {
+    enabled: bool
+    level: u64 = FULL_SCALE
+    frames: u64 = 0
+    elapsed: f32 = 0.0
+    longest: f32 = 0.0
+    still: f32 = 0.0
+    measuring: bool = false
+}
+
+priv fn clear_interval(mut a: Adaptive) {
+    a.frames = 0
+    a.elapsed = 0.0
+    a.longest = 0.0
+}
+
+priv fn observe(mut a: Adaptive, seconds: f32) {
+    a.frames += 1
+    a.elapsed += seconds
+    a.longest = a.longest.max(seconds)
+    // Discard one isolated stall rather than shrinking the framebuffer in
+    // response to a single slow frame.
+    let elapsed = a.elapsed - a.longest
+    if a.frames < 4 || elapsed < 0.20 { return }
+    let mean = elapsed / (a.frames - 1).to_f32()
+    let previous = a.level
+    if mean > 1.05 * FRAME_BUDGET {
+        let drop: u64 = if mean > 1.5 * FRAME_BUDGET { 2 } else { 1 }
+        a.level = std.num.max(HALF_SCALE, a.level - drop)
+    } else if elapsed >= 0.9 {
+        // At half scale, raising the size one step can add 27% more pixels.
+        // Leave enough margin to avoid immediately stepping back down.
+        if mean < 0.75 * FRAME_BUDGET { a.level = std.num.min(FULL_SCALE, a.level + 1) }
+    } else { return }
+    clear_interval(mut a)
+    if a.level != previous { a.measuring = false }
+}
+
+// seconds is the preceding frame interval. It includes presentation. A
+// resume, window resize or PNG request starts a new full-resolution view.
+priv fn render_size(mut a: Adaptive, w: u64, h: u64, moving: bool, reset: bool, seconds: f32) -> (u64, u64) {
+    if !a.enabled { return (w, h) }
+    if reset {
+        a = Adaptive { enabled: true }
+    } else if moving {
+        a.still = 0.0
+        if a.measuring { observe(mut a, seconds) } else { a.measuring = true }
+    } else {
+        clear_interval(mut a)
+        a.measuring = false
+        // A brief gap between input packets should not recreate both buffers.
+        a.still += seconds
+        if a.still >= 0.25 { a.level = FULL_SCALE }
+    }
+    ((w * a.level + FULL_SCALE / 2) / FULL_SCALE, (h * a.level + FULL_SCALE / 2) / FULL_SCALE)
+}

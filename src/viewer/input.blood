@@ -1,0 +1,161 @@
+namespace basalt_cli.viewer
+
+priv const VK_TAB: u64 = 0x09
+priv const VK_SHIFT: u64 = 0x10
+priv const VK_CONTROL: u64 = 0x11
+priv const VK_ESCAPE: u64 = 0x1b
+priv const VK_SPACE: u64 = 0x20
+priv const VK_LEFT: u64 = 0x25
+priv const VK_UP: u64 = 0x26
+priv const VK_RIGHT: u64 = 0x27
+priv const VK_DOWN: u64 = 0x28
+priv const VK_ADD: u64 = 0x6b
+priv const VK_SUBTRACT: u64 = 0x6d
+priv const VK_F1: u64 = 0x70
+priv const VK_F2: u64 = 0x71
+priv const VK_F3: u64 = 0x72
+priv const VK_F4: u64 = 0x73
+priv const VK_F5: u64 = 0x74
+priv const VK_F6: u64 = 0x75
+priv const VK_OEM_PLUS: u64 = 0xbb
+priv const VK_OEM_MINUS: u64 = 0xbd
+
+@derive(Copy, Eq)
+priv enum Rig { Fly, Orbit, Cinematic }
+
+@derive(Copy, Eq)
+priv enum Overlay { Off, Controls, Stats }
+
+@derive(Copy)
+priv struct Navigation {
+    rig: Rig = .Fly
+    phase: f32 = 0.0
+    radius: f32 = 0.0
+    speed: f32
+}
+
+@derive(Copy)
+priv struct Input {
+    held: u32 = 0
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+    absolute: bool = false
+    device: u64 = 0
+    last_x: f32 = 0.0
+    last_y: f32 = 0.0
+}
+
+// Store only the movement keys. Toggle actions use the initial WM_KEYDOWN.
+priv fn movement_bit(key: u64) -> u32 {
+    match key {
+        'W' => 1
+        'S' => 2
+        'D' => 4
+        'A' => 8
+        VK_SPACE => 16
+        VK_CONTROL => 32
+        VK_SHIFT => 64
+        VK_RIGHT => 128
+        VK_LEFT => 256
+        VK_UP => 512
+        VK_DOWN => 1024
+        VK_OEM_PLUS | VK_ADD => 2048
+        VK_OEM_MINUS | VK_SUBTRACT => 4096
+        _ => 0
+    }
+}
+
+priv fn key_event(mut input: Input, key: u64, down: bool) {
+    let bit = movement_bit(key)
+    if down { input.held |= bit } else { input.held &= ~bit }
+}
+
+priv fn axis(input: Input, plus: u64, minus: u64) -> f32 {
+    let a: f32 = if input.held & movement_bit(plus) != 0 { 1.0 } else { 0.0 }
+    let b: f32 = if input.held & movement_bit(minus) != 0 { 1.0 } else { 0.0 }
+    a - b
+}
+
+priv fn pointer(mut input: Input, packet: MousePacket) {
+    let x = packet.dx.to_f32()
+    let y = packet.dy.to_f32()
+    if packet.flags & 1 == 0 {
+        input.look_x += x
+        input.look_y += y
+        input.absolute = false
+    } else {
+        // Absolute devices (including remote desktops) send coordinates in
+        // [0, 65535]. Anchor the first sample on every device or focus change.
+        if input.absolute && packet.header.device == input.device {
+            input.look_x += (x - input.last_x) / 40.0
+            input.look_y += (y - input.last_y) / 40.0
+        }
+        input.absolute = true
+        input.device = packet.header.device
+        input.last_x = x
+        input.last_y = y
+    }
+}
+
+priv fn wheel(mut nav: Navigation, delta: i16, extent: f32) {
+    let factor = (delta.to_f32() / 480.0).exp2()
+    nav.speed = (nav.speed * factor).clamp(extent * 0.0005, extent * 2.0)
+}
+
+priv fn toggle_orbit(mut nav: Navigation, mut cam: basalt.Camera, target: basalt.Vec3, extent: f32) {
+    if nav.rig == .Orbit {
+        nav.rig = .Fly
+        return
+    }
+    nav.rig = .Orbit
+    nav.radius = cam.position.sub(target).length().max(extent * 0.001)
+    let heading = cam.yaw
+    cam = basalt.Camera.aim(cam.position, target, cam.fov)
+    if cam.pitch.cos() < 0.00001 { cam.yaw = heading }
+}
+
+priv fn controls_camera(input: Input) -> bool {
+    input.held & ~movement_bit(VK_SHIFT) != 0 || input.look_x != 0.0 || input.look_y != 0.0
+}
+
+// Each raw packet already measures displacement since the last packet.
+// Applying a time filter here would also delay the first turn after idle.
+priv fn navigate(mut nav: Navigation, mut cam: basalt.Camera, mut input: Input,
+    focus: basalt.Vec3, extent: f32, dt: f32) {
+    let zoom = axis(input, VK_OEM_MINUS, VK_OEM_PLUS)
+    if zoom != 0.0 { cam.fov = (cam.fov + zoom * 42.0 * dt).clamp(10.0, 120.0) }
+    let dx = input.look_x
+    let dy = input.look_y
+    input.look_x = 0.0
+    input.look_y = 0.0
+    let sensitivity = cam.fov * 0.000042
+    let travel = nav.speed * dt * (if input.held & movement_bit(VK_SHIFT) != 0 { 4.0 } else { 1.0 })
+    let ahead = axis(input, 'W', 'S')
+    let strafe = axis(input, 'D', 'A')
+    let up = axis(input, VK_SPACE, VK_CONTROL)
+    let start = cam
+    let delta_yaw = dx * sensitivity + axis(input, VK_RIGHT, VK_LEFT) * 1.45 * dt
+    cam.yaw += delta_yaw
+    cam.pitch += -dy * sensitivity + axis(input, VK_UP, VK_DOWN) * 1.45 * dt
+    if nav.rig == .Orbit {
+        let arc = (travel / nav.radius).min(2.0 * dt)
+        cam.yaw -= strafe * arc
+        cam.pitch -= up * arc
+        nav.radius = (nav.radius - ahead * travel).max(extent * 0.001)
+    }
+    cam.pitch = cam.pitch.clamp(-std.f32.HALF_PI, std.f32.HALF_PI)
+    if cam.yaw.abs() > std.f32.TAU {
+        cam.yaw -= (cam.yaw / std.f32.TAU).round() * std.f32.TAU
+    }
+    if nav.rig == .Orbit {
+        cam.position = focus.sub(cam.forward().scale(nav.radius))
+    } else if ahead != 0.0 || strafe != 0.0 || up != 0.0 {
+        // Integrate along the midpoint of the turn, before yaw wraps.
+        let middle = cam
+        middle.yaw = start.yaw + delta_yaw * 0.5
+        middle.pitch = (start.pitch + cam.pitch) * 0.5
+        let movement = middle.forward().scale(ahead).add(middle.right().scale(strafe))
+        movement.y += up
+        cam.position = cam.position.add(movement.normalize().scale(travel))
+    }
+}

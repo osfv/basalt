@@ -1,0 +1,223 @@
+namespace basalt
+
+@derive(Copy, Eq)
+pub enum Quality { Low, Medium, High, Ultra }
+
+@derive(Copy)
+pub struct Settings {
+    pub quality: Quality = .High
+    pub preset: terrain.Preset = .Alpine
+    pub seed: u64 = 42
+    pub time: Time = .Golden
+    pub sun: Option<Vec3> = .None
+    pub exposure: f32 = 1.0
+    pub haze: f32 = 1.0
+    pub water: bool = true
+    pub samples: u64 = 1
+    pub mode: Mode = .Shaded
+    pub serial: bool = false
+}
+
+pub struct Scene {
+    pub mesh: Mesh
+    pub grid: Grid
+    pub bounds: Aabb
+    pub sea: f32
+    pub water: bool
+    pub light: Light
+    pub texture: Texture
+    pub home: Camera
+    pub focus: Vec3
+    pub extent: f32
+}
+
+priv fn scene_light(options: Settings) -> Light {
+    let light = lighting(options.time)
+    if options.sun is .Some(s) { light.sun = s.normalize() }
+    light.haze *= options.haze
+    light
+}
+
+/// Bilinear terrain height in world coordinates, clamped to the grid.
+pub fn Scene.ground(scene: Scene, x: f32, z: f32) -> f32 {
+    sample_ground(scene, x, z, false)
+}
+
+// The terrain beyond the central grid uses nonuniform spacing. All rows
+// share the same ordered X coordinates and all columns share their Zs.
+priv fn outer_cell(scene: Scene, value: f32, along_x: bool) -> u64 {
+    let lo: u64 = 0
+    let hi = if along_x { scene.grid.width - 1 } else { scene.grid.height - 1 }
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        let coordinate = if along_x { scene.mesh.vertices[mid].position.x }
+            else { scene.mesh.vertices[mid * scene.grid.width].position.z }
+        if coordinate <= value { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn sample_ground(scene: Scene, x: f32, z: f32, clearance: bool) -> f32 {
+    let border = scene.grid.border
+    let w = scene.grid.width - 2 * border
+    let h = scene.grid.height - 2 * border
+    if w == 0 { return scene.bounds.lo.y }
+    let b = scene.bounds
+    if clearance && border > 0 && (x < b.lo.x || x > b.hi.x || z < b.lo.z || z > b.hi.z) {
+        let a = outer_cell(scene, z, false) * scene.grid.width + outer_cell(scene, x, true)
+        let lo = scene.mesh.vertices[a].position
+        let hi = scene.mesh.vertices[a + scene.grid.width + 1].position
+        let dx = saturate((x - lo.x) / (hi.x - lo.x))
+        let dz = saturate((z - lo.z) / (hi.z - lo.z))
+        return cell_height(scene, a, dx, dz, true)
+    }
+    let u = (w - 1).to_f32() * saturate((x - b.lo.x) / (b.hi.x - b.lo.x))
+    let v = (h - 1).to_f32() * saturate((z - b.lo.z) / (b.hi.z - b.lo.z))
+    bed_at(scene, u, v, clearance)
+}
+
+@inline
+priv fn bed_at(scene: Scene, u: f32, v: f32, clearance: bool) -> f32 {
+    let border = scene.grid.border
+    let w = scene.grid.width - 2 * border
+    let h = scene.grid.height - 2 * border
+    let i = std.num.min(u.to_u64(), w - 2)
+    let j = std.num.min(v.to_u64(), h - 2)
+    let a = (j + border) * scene.grid.width + i + border
+    cell_height(scene, a, u - i.to_f32(), v - j.to_f32(), clearance)
+}
+
+@inline
+priv fn cell_height(scene: Scene, a: u64, dx: f32, dy: f32, clearance: bool) -> f32 {
+    let btm = a + scene.grid.width
+    let nw = scene.mesh.vertices[a].position.y
+    let ne = scene.mesh.vertices[a + 1].position.y
+    let sw = scene.mesh.vertices[btm].position.y
+    let se = scene.mesh.vertices[btm + 1].position.y
+    let smooth = mix(mix(nw, ne, dx), mix(sw, se, dx), dy)
+    if !clearance { return smooth }
+    // A saddle can rise above its bilinear interpolant along the NW-SE diagonal.
+    let side = if dx >= dy { ne } else { sw }
+    let surface = nw + (side - nw) * (dx - dy).abs() + (se - nw) * dx.min(dy)
+    smooth.max(surface)
+}
+
+priv fn compose(mut scene: Scene, preset: terrain.Preset, elevation: f32) {
+    let extent = scene.extent
+    let fov: f32 = if preset == .Alpine { 48.0 } else { 42.0 }
+    let eye = match preset {
+        .Alpine => v3(0.012 * extent, 0.18 * elevation, 0.386 * extent),
+        .Volcanic => v3(0.042 * extent, 0.41 * elevation, 0.44 * extent),
+        .Coastal => v3(-0.15 * extent, 0.25 * elevation, 0.37 * extent),
+        .Highlands => v3(0.04 * extent, 0.25 * elevation, 0.37 * extent),
+        .Badlands => v3(-0.08 * extent, 0.25 * elevation, 0.38 * extent),
+    }
+    eye.y = eye.y.max(sample_ground(scene, eye.x, eye.z, true) + 0.055 * elevation)
+    if scene.water { eye.y = eye.y.max(scene.sea + 0.025 * elevation) }
+    let pitch: f32 = match preset { .Alpine => 0.051, .Volcanic => 0.037, _ => -0.1 }
+    let yaw: f32 = match preset { .Coastal => 0.22, .Badlands => 0.13, .Volcanic => -0.095, _ => 0.0 }
+    scene.home = Camera { position: eye, pitch, yaw, fov }
+    scene.focus = eye.add(scene.home.forward().scale(extent * 0.5))
+}
+
+priv fn frame_import(mut scene: Scene) fails { Error } {
+    let center = scene.bounds.center()
+    let size = scene.bounds.hi.sub(scene.bounds.lo)
+    let distance = size.x.max(size.z).max(size.y)
+    if scene.grid.width > 0 {
+        // Stand inside the survey. An exterior camera sees through the open
+        // boundary of a heightfield and exposes sky under the nearest edge.
+        let x = 0.415 * size.x
+        let z = 0.39 * size.z
+        let low = scene.bounds.lo.y
+        let surface = sample_ground(scene, x, z, true).max(if scene.water { scene.sea } else { low })
+        let y = surface.max(low + 0.47 * size.y) + 0.082 * scene.extent + 0.13 * size.y
+        if y <= surface {
+            fail Error { message: "Camera clearance is below f32 precision. Reduce --offset or increase --spacing." }
+        }
+        scene.focus = v3(-0.17 * x, low + 0.59 * size.y, -0.17 * z)
+        scene.home = Camera.aim(v3(x, y, z), scene.focus, 40.0)
+        return
+    }
+    let eye = center.add(v3(-0.23, 0.535, 1.035).scale(distance))
+    if eye == center { fail Error { message: "Mesh is too small to frame at its current world coordinates." } }
+    scene.focus = center
+    scene.home = Camera.aim(eye, center, 48.0)
+}
+
+/// Build static shading in world space. A full-resolution irradiance texture keeps
+/// fine relief visible even when the geometric mesh switches to a coarser level.
+pub fn height_scene(h: Heightfield, options: Settings, generated: Option<terrain.Config>) -> Scene
+    needs { std.tasks.Tasks } fails { Error }
+{
+    if h.width < 2 || h.height < 2 || h.width > 8192 || h.height > 8192
+        || h.width * h.height != h.heights.len() || h.width * h.height > 2049 * 2049
+        || !h.sea.is_finite() || !(h.dx > 0.0 && h.dz > 0.0) {
+        fail Error { message: "Invalid heightfield dimensions, spacing or sea level." }
+    }
+    let w = (h.width - 1).to_f32() * h.dx
+    let d = (h.height - 1).to_f32() * h.dz
+    let extent = w.max(d)
+    if !w.is_finite() || !d.is_finite() || extent < 0.0001 || extent > 1e8 {
+        fail Error { message: "Terrain footprint must be between 0.0001 and 100000000 metres." }
+    }
+    let low = h.heights[0]
+    let high = low
+    for v in h.heights {
+        if !v.is_finite() { fail Error { message: "Heightfield contains a nonfinite elevation." } }
+        low = low.min(v)
+        high = high.max(v)
+    }
+    let light = scene_light(options)
+    let bounds = Aabb { lo: v3(-0.5 * w, low, -0.5 * d), hi: v3(0.5 * w, high, 0.5 * d) }
+    // Imported tiles can start thousands of metres above sea level. Fit only
+    // the local biome range to the tile. Geometry and water retain the datum.
+    let relief = if generated is .Some(c) { c.elevation } else { ((high - low) * 1.65).max(0.115 * extent).max(1.0) }
+    if !relief.is_finite() || relief <= 0.0 { fail Error { message: "Expected positive, finite terrain relief." } }
+    let base = if generated.is_some() { h.sea } else { h.sea.max(low - 0.045 * relief) }
+    let env = Habitat { preset: options.preset, seed: options.seed, sea: base, relief, size: extent, light }
+    let border: u64 = if generated.is_none() { 0 }
+        else if h.width >= 768 && h.height >= 768 { 128 } else { 64 }
+    let (vertices, texture) = if generated.is_none() && std.num.max(h.width, h.height) < 512 {
+        detailed_surface(h, env)
+    } else { expanded_surface(h, env, border, generated) }
+    let grid = Grid.new(vertices, h.width + 2 * border, h.height + 2 * border, h.dx.max(h.dz))
+    grid.border = border
+    if generated is .Some(cfg) {
+        grid.detail = Refinement { cell: h.dx.min(h.dz).min(extent / 512.0), seed: cfg.seed }
+    }
+    let scene = Scene {
+        mesh: Mesh { vertices, indices: [] }, grid, bounds, sea: h.sea, light
+        texture
+        water: options.water && low < h.sea
+        home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
+    }
+    if generated.is_some() { compose(mut scene, options.preset, relief) }
+    else { frame_import(mut scene)? }
+    scene
+}
+
+pub fn mesh_scene(move mesh: Mesh, options: Settings) -> Scene fails { Error } {
+    let bounds = mesh.validate()?
+    let size = bounds.hi.sub(bounds.lo)
+    let extent = size.x.max(size.y).max(size.z)
+    if !(extent >= 1e-10 && extent <= 1e12) { fail Error { message: "Mesh has no usable finite spatial extent." } }
+    let light = scene_light(options)
+    // The survey camera sits inside the grid. A mesh camera stands back
+    // far enough to see the object as a whole.
+    light.haze *= 0.23
+    let env = Habitat {
+        preset: options.preset, seed: options.seed, sea: bounds.lo.y - 0.045 * size.y
+        relief: (1.65 * size.y).max(0.115 * extent), size: extent, light
+    }
+    for v in mut mesh.vertices {
+        let albedo = ground_color(env, v.position, Slope { normal: v.normal, hollow: 0.0 })
+        v.color = illuminate(v.color.mul(albedo), v.normal, light, 1.0, 1.0)
+    }
+    let scene = Scene {
+        mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
+        texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
+    }
+    frame_import(mut scene)?
+    scene
+}

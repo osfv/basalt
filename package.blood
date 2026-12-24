@@ -1,0 +1,27 @@
+Package {
+    name: "basalt_cli"
+    version: "1.0.0"
+    entry: "basalt_cli.main"
+    deps: [Dep { name: "basalt", caps: [.Fs, .Scheduler] }]
+    caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler]
+    ffi: Ffi {
+        // Resolve compiler support routines from the build tools at link time.
+        // Blood 0.0.22 otherwise adds a VCRUNTIME140.dll dependency.
+        windows: Link { libs: ["libvcruntime", "user32", "gdi32"] }
+        symbols: [
+            "basalt_window_proc", "GetModuleHandleW", "GetLastError", "RegisterClassExA",
+            "UnregisterClassA", "CreateWindowExA", "DestroyWindow", "LoadCursorA",
+            "DefWindowProcA", "PostQuitMessage", "PeekMessageA", "DispatchMessageA",
+            "WaitMessage", "GetClientRect", "GetWindowPlacement", "SetWindowPlacement",
+            "MonitorFromWindow", "GetMonitorInfoA", "SetWindowLongPtrA", "SetWindowPos",
+            "AdjustWindowRectExForDpi", "GetDpiForSystem", "GetDpiForWindow", "ShowWindow",
+            "IsWindow", "IsIconic", "GetFocus", "RegisterRawInputDevices", "GetRawInputData",
+            "SetCapture", "GetCapture", "ReleaseCapture", "SetCursor", "GetDC", "ReleaseDC",
+            "StretchDIBits", "CreateCompatibleDC", "DeleteDC", "CreateCompatibleBitmap",
+            "BitBlt", "SelectObject", "DeleteObject", "CreateFontA", "SetBkMode",
+            "SetTextColor", "TextOutA", "GetStockObject", "SetDCBrushColor", "FillRect",
+            "ClipCursor", "ClientToScreen", "PostMessageA", "GetWindowLongPtrA", "GetPixel",
+            "GetGuiResources", "GetCurrentProcess"
+        ]
+    }
+}

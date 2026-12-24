@@ -1,0 +1,168 @@
+namespace basalt.imports
+
+test "Talus Python uses base-relative heights and first-to-last distance" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("h.r16", [0, 0, 0, 128, 1, 128, 255, 255])?
+        std.sys.write_text("h.json", """
+            {
+                "resolution": 2, "extent_m": 4096, "footprint_m": 4032, "cell_size_m": 4032,
+                "max_height_m": 9500, "min_height_m": 0, "sea_level_m": 500.5,
+                "files": {"r16": "h.r16"}, "byte_order_r16": "little-endian"
+            }
+            """)?
+        let grid = load_grid("h.r16", Options {})?
+        assert grid.dx == 4032.0 && grid.dz == 4032.0
+        assert grid.sea == 500.5 && grid.heights[0] == 0.0 && grid.heights[3] == 9500.0
+        assert grid.heights[1] < grid.heights[2]
+    }
+}
+
+test "Talus web R16 and PNG share a footprint, with distinct sample counts and step sizes" {
+    provide { std.sys.MemFs } {
+        let raw = Vec.filled<u8>(65 * 65 * 2, 0)
+        raw[0] = 255
+        raw[1] = 255
+        let png = gray_png(64, 64, 16, 0, Vec.filled<u8>(64 * 129, 0))
+        std.sys.Fs.write("talus-4_mountains_42_65.r16", raw)?
+        std.sys.Fs.write("talus-4_mountains_42.png", png)?
+        std.sys.write_text("talus-4_mountains_42.json", """
+            {
+                "extent_m": 4096, "footprint_m": 4032,
+                "max_height_m": 9500, "min_height_m": -500,
+                "datum_offset_m": 500, "max_elevation_m": 9000,
+                "sea_level": 0.05268421052631579, "sea_level_m": 0.5,
+                "files": {
+                    "png16": {"name": "talus-4_mountains_42.png", "resolution": 64, "cell_size_m": 64},
+                    "r16": {"name": "talus-4_mountains_42_65.r16", "resolution": 65, "cell_size_m": 63}
+                },
+                "source": {"model": "Talus-4 4.0.0"}
+            }
+            """)?
+        let a = load_grid("talus-4_mountains_42.png", Options {})?
+        let b = load_grid("talus-4_mountains_42_65.r16", Options {})?
+        assert a.width == 64 && b.width == 65 && a.dx == 64.0 && b.dx == 63.0
+        assert a.dx * 63.0 == b.dx * 64.0 && a.sea == 0.5 && b.sea == 0.5
+        assert a.heights[0] == -500.0 && b.heights[0] == 9000.0 && b.heights[1] == -500.0
+    }
+}
+
+test "all 65536 gray values stay distinct after PNG decoding and conversion into Talus 4 meters" {
+    provide { std.sys.MemFs } {
+        let rows: Vec<u8> = []
+        for i in 0..65536 {
+            if i % 256 == 0 { rows.push(0) }
+            rows.push_u16_be(i.to_u16())
+        }
+        let png = gray_png(256, 256, 16, 0, rows)
+        std.sys.Fs.write("ramp.PNG", png)?
+        let field = load_grid("ramp.PNG", Options {})?
+        assert field.heights[0] == -500.0 && field.heights[65535] == 9000.0
+        for i in 1..65536 { assert field.heights[i] > field.heights[i - 1] }
+        assert field.sea == 0.5
+    }
+}
+
+test "non-square RAW and explicit scale controls preserve low-relief plateaus" {
+    provide { std.sys.MemFs } {
+        let raw = Vec.filled<u8>(12, 0)
+        raw[1] = 128
+        raw[2] = 1
+        raw[3] = 128
+        std.sys.Fs.write("map.RAW", raw)?
+        std.sys.write_text("physical.json", """
+            {"width": 3, "height": 2, "max_height_m": 1200, "cell_size_m": 10}
+            """)?
+        let grid = load_grid("map.RAW", Options {
+            metadata: "physical.json", spacing: .Some(8.0), offset: .Some(-100.0),
+            elevation: .Some(200.0), sea: .Some(1.0),
+        })?
+        assert grid.width == 3 && grid.height == 2 && grid.dx == 8.0 && grid.dz == 8.0
+        assert grid.heights[0] > 0.0 && grid.heights[0] < 0.002 && grid.heights[1] > grid.heights[0]
+        assert grid.heights[2] == -100.0 && grid.sea == 1.0
+    }
+}
+
+test "NPY loading applies explicit vertical endpoints and normalized water" {
+    provide { std.sys.MemFs } {
+        let bytes = npy_fixture(1, "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 2)}")
+        for i in 0..4 { bytes.push_u32_le((i.to_f32() * 0.25).to_bits()) }
+        std.sys.Fs.write("peak.npy", bytes)?
+        std.sys.write_text("peak.json", """
+            {"min_height_m": -50, "max_elevation_m": 150, "extent_m": 100, "sea_level": 0.5}
+            """)?
+        let grid = load_grid("peak.npy", Options {})?
+        assert grid.heights[0] == -50.0 && grid.heights[3] == 100.0
+        assert grid.dx == 50.0 && grid.sea == 50.0
+    }
+}
+
+test "integer height calibration preserves aligned levels and rejects half-ULP ties" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("grid.r16", [0, 0, 1, 0, 2, 0, 3, 0])?
+        // The step equals one f32 ULP at 1024. With a half-step offset,
+        // round-to-nearest-even maps both codes 1 and 2 to the same height.
+        std.sys.write_text("grid.json", """
+            {"resolution": 2, "min_height_m": 1024.00006103515625, "max_height_m": 7.9998779296875}
+            """)?
+        assert (try load_grid("grid.r16", Options {})).is_err()
+        let grid = load_grid("grid.r16", Options { offset: .Some(1024.0) })?
+        for i in 1..4 { assert grid.heights[i] > grid.heights[i - 1] }
+    }
+}
+
+test "float32 NPY and minimum CLI spacing do not inherit uint16 precision constraints" {
+    provide { std.sys.MemFs } {
+        let bytes = npy_fixture(1, "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 2)}")
+        for i in 0..4 { bytes.push_u32_le((i.to_f32() * 0.25).to_bits()) }
+        std.sys.Fs.write("fine.npy", bytes)?
+        let field = load_grid("fine.npy", Options {
+            offset: .Some(1024.0), elevation: .Some(1.0), spacing: .Some(0.0001),
+        })?
+        assert field.dx == 0.0001 && field.heights[3] == 1024.75
+    }
+}
+
+test "invalid sidecars and ambiguous RAW files fail without guessing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("tile.r16", [0, 0, 0, 0, 0, 0, 0, 0])?
+        let opts = Options { width: 2, height: 2 }
+        assert (try load_grid("absent.r16", opts)).is_err()
+        assert (try load_grid("tile.r16", Options {})).is_err()
+        assert (try load_grid("tile.r16", Options { width: 2 })).is_err()
+        assert (try load_grid("tile.r16", Options { metadata: "absent.json" })).is_err()
+        let bad: Vec<str> = [
+            "{", "[]", "{}", "{}{}", "{\"resolution\": 3}", "{\"max_height_m\": 0}",
+            "{\"resolution\": 2, \"resolution\": 3}", "{\"width\": 0}", "{\"width\": 2, \"resolution\": 3}",
+            "{\"files\": {\"r16\": \"a.r16\", \"r16\": \"b.r16\"}}",
+            "{\"files\": {\"r16\": {\"cell_size_m\": 8, \"cell_\\u0073ize_m\": 16}}}",
+            "{\"source\": {\"model\": \"Talus-3\", \"model\": \"Talus-4\"}}",
+            "{\"min_height_m\": 0, \"datum_offset_m\": 500}", "{\"cell_size_m\": -1}",
+            "{\"byte_order_r16\": \"big-endian\"}", "{\"sea_level\": 1.1}",
+            "{\"cell_size_m\": 10, \"footprint_m\": 500}", "{\"max_height_m\": \"high\"}",
+            "{\"min_height_m\": 10000000, \"max_height_m\": 1}",
+        ]
+        for value in bad {
+            std.sys.write_text("tile.json", value)?
+            assert (try load_grid("tile.r16", opts)).is_err()
+        }
+    }
+}
+
+test "only recognized Talus browser R16 names infer a 65-wide Unity grid without metadata" {
+    provide { std.sys.MemFs } {
+        let data = Vec.filled<u8>(65 * 65 * 2, 0)
+        std.sys.Fs.write("talus-3_hills_123_65.r16", data)?
+        std.sys.Fs.write("talus-4_hills_123_65.r16", data)?
+        std.sys.Fs.write("tile_65.r16", data)?
+        std.sys.Fs.write("talus-4_other_123_65.r16", [0, 0])?
+        let a = load_grid("talus-3_hills_123_65.r16", Options {})?
+        let b = load_grid("talus-4_hills_123_65.r16", Options {})?
+        assert a.width == 65 && a.height == 65 && a.dx == 63.0 && b.dx == 63.0
+        assert a.heights[0] == 0.0 && a.sea == 240.0
+        assert b.heights[0] == -500.0 && b.sea == 0.5
+        assert (try load_grid("tile_65.r16", Options {})).is_err()
+        assert (try load_grid("talus-4_other_123_65.r16", Options {})).is_err()
+        let c = load_grid("tile_65.r16", Options { width: 65, height: 65 })?
+        assert c.width == 65 && c.heights[0] == -500.0
+    }
+}

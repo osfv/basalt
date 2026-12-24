@@ -1,0 +1,170 @@
+namespace basalt_cli
+
+@derive(cli.Command)
+@cli.Command(
+    name: "basalt", version: "1.0.0", about: "Render and explore 3D terrain on the CPU.",
+    after_help: """
+        Click to look around. Move with WASD. F1 shows controls.
+
+        basalt --preset alpine --seed 42
+        basalt terrain.r16 --size 65x65
+        basalt --export landscape.png --resolution 3840x2160
+        basalt --cinematic --duration 15 --fps 30 --frames output
+        """
+)
+priv struct Args {
+    @cli.Command(positional: true, value_name: "TERRAIN", help: "Grayscale PNG, RAW, R16, NPY or triangulated OBJ")
+    input: Option<str>
+    @cli.Command(section: "View", value_name: "WxH", help: "Output size or maximum interactive resolution")
+    resolution: Option<str>
+    @cli.Command(section: "View", default: "high", help: "low, medium, high or ultra")
+    quality: str
+    @cli.Command(section: "View", help: "Adjust interactive resolution during motion to target 30 FPS")
+    adaptive: bool
+    @cli.Command(section: "View", default: "shaded", help: "shaded, wireframe, normals, depth or elevation")
+    mode: str
+    @cli.Command(section: "View", value_name: "DEG", help: "Vertical field of view, 10 to 120 degrees")
+    fov: Option<f32>
+    @cli.Command(section: "View", value_name: "X,Y,Z", help: "Camera position in metres")
+    camera: Option<str>
+    @cli.Command(section: "View", value_name: "X,Y,Z", help: "Point the camera at these world coordinates")
+    look_at: Option<str>
+    @cli.Command(section: "View", value_name: "DEG", help: "Heading in degrees clockwise from north")
+    yaw: Option<f32>
+    @cli.Command(section: "View", value_name: "DEG", help: "Pitch in degrees, positive up")
+    pitch: Option<f32>
+    @cli.Command(section: "Terrain", default: "alpine", help: "alpine, volcanic, coastal, highlands or badlands")
+    preset: str
+    @cli.Command(section: "Terrain", default: "42", help: "Unsigned 64-bit seed for terrain and surface variation")
+    seed: u64
+    @cli.Command(section: "Terrain", value_name: "WxH", help: "Grid dimensions in samples, including both ends")
+    size: Option<str>
+    @cli.Command(section: "Terrain", value_name: "M", help: "Generated terrain width in metres")
+    scale: Option<f32>
+    @cli.Command(section: "Terrain", value_name: "M", help: "Vertical span or generated relief in metres")
+    elevation: Option<f32>
+    @cli.Command(section: "Terrain", help: "Noise amplitude ratio, 0 to 1")
+    persistence: Option<f32>
+    @cli.Command(section: "Terrain", help: "Frequency multiplier, 1 to 4")
+    lacunarity: Option<f32>
+    @cli.Command(section: "Terrain", help: "Thermal erosion passes, 0 to 64")
+    erosion: Option<u64>
+    @cli.Command(section: "Terrain", help: "Final smoothing strength, 0 to 1")
+    smoothing: Option<f32>
+    @cli.Command(section: "Terrain", value_name: "M", help: "Override sea level in metres")
+    sea: Option<f32>
+    @cli.Command(section: "Terrain", help: "Show the ground below the waterline")
+    no_water: bool
+    @cli.Command(section: "Heightmaps", value_name: "JSON", help: "Read a specific Talus sidecar")
+    metadata: Option<str>
+    @cli.Command(section: "Heightmaps", value_name: "M", help: "Spacing between neighbouring samples")
+    spacing: Option<f32>
+    @cli.Command(section: "Heightmaps", value_name: "M", help: "Elevation represented by a zero sample")
+    offset: Option<f32>
+    @cli.Command(section: "Light", default: "golden", help: "dawn, noon, golden, dusk (sunset) or night")
+    time: str
+    @cli.Command(section: "Light", value_name: "DEG", help: "Sun direction clockwise from north")
+    sun_azimuth: Option<f32>
+    @cli.Command(section: "Light", value_name: "DEG", help: "Sun altitude above the horizon, 0 to 90")
+    sun_altitude: Option<f32>
+    @cli.Command(section: "Light", default: "1", help: "Linear exposure multiplier, 0.01 to 32")
+    exposure: f32
+    @cli.Command(section: "Light", default: "1", help: "Atmospheric density multiplier, 0 to 8")
+    haze: f32
+    @cli.Command(section: "Output", help: "Render without opening a desktop window")
+    headless: bool
+    @cli.Command(section: "Output", long: "export", value_name: "PNG", help: "Write one frame and exit")
+    output: Option<str>
+    @cli.Command(section: "Output", default: "1", help: "Supersampling per axis for exports, 1 to 4")
+    ssaa: u64
+    @cli.Command(section: "Output", help: "Play the camera path or export it with --frames")
+    cinematic: bool
+    @cli.Command(section: "Output", value_name: "DIR", help: "Write a numbered cinematic PNG sequence")
+    frames: Option<str>
+    @cli.Command(section: "Output", value_name: "SEC", help: "Path duration in seconds (default 15)")
+    duration: Option<f32>
+    @cli.Command(section: "Output", help: "Sequence frames per second (default 30)")
+    fps: Option<u64>
+    @cli.Command(section: "Benchmark", help: "Measure 120 rendered frames after 12 warmup frames")
+    benchmark: bool
+    @cli.Command(section: "Benchmark", help: "Use the reference single-threaded renderer")
+    serial: bool
+}
+
+priv fn invalid_arg(move message: str) -> basalt.Error { basalt.Error { message } }
+
+priv fn parse_size(s: str, name: str) -> (u64, u64) fails { basalt.Error } {
+    let pair = s.ascii_lower_str().split("x")
+    if pair.len() != 2 { fail invalid_arg("$name expects WIDTHxHEIGHT, got '$s'.") }
+    let w = std.num.parse_u64(pair[0]) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail invalid_arg("$name expects WIDTHxHEIGHT, got '$s'."),
+    }
+    let h = std.num.parse_u64(pair[1]) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail invalid_arg("$name expects WIDTHxHEIGHT, got '$s'."),
+    }
+    if w < 1 || h < 1 || w > 16384 || h > 16384 {
+        fail invalid_arg("$name dimensions must be integers between 1 and 16384.")
+    }
+    (w, h)
+}
+
+priv fn parse_position(s: str, name: str) -> basalt.Vec3 fails { basalt.Error } {
+    let xyz = s.split(",")
+    if xyz.len() != 3 { fail invalid_arg("$name expects three coordinates, for example 0,850,4500.") }
+    let v = [0.0f32; 3]
+    for i in 0..3u64 {
+        let n = std.num.parse_f64(xyz[i].trim()) catch {
+            std.Malformed { .. } => fail invalid_arg("Invalid $name coordinate '${xyz[i]}'."),
+        }
+        if !(n.abs() <= 1e9) { fail invalid_arg("Invalid $name coordinate '${xyz[i]}'.") }
+        v[i] = n.to_f32()
+    }
+    basalt.v3(v[0], v[1], v[2])
+}
+
+priv fn bounded(value: f32, lo: f32, hi: f32, name: str) fails { basalt.Error } {
+    if !(value >= lo && value <= hi) {
+        fail invalid_arg("$name needs a finite number between ${lo.to_f64()} and ${hi.to_f64()}.")
+    }
+}
+
+priv fn read_settings(a: Args) -> basalt.Settings fails { basalt.Error } {
+    let quality: basalt.Quality = match a.quality.ascii_lower_str() {
+        "low" => .Low, "medium" => .Medium, "high" => .High, "ultra" => .Ultra,
+        _ => fail invalid_arg("Unknown quality '${a.quality}'. Use low, medium, high or ultra."),
+    }
+    let mode: basalt.Mode = match a.mode.ascii_lower_str() {
+        "shaded" => .Shaded, "wireframe" => .Wireframe, "normals" => .Normals,
+        "depth" => .Depth, "elevation" => .Elevation,
+        _ => fail invalid_arg("Unknown mode '${a.mode}'. Use shaded, wireframe, normals, depth or elevation."),
+    }
+    let preset: basalt.terrain.Preset = match a.preset.ascii_lower_str() {
+        "alpine" => .Alpine, "volcanic" => .Volcanic, "coastal" => .Coastal,
+        "highlands" => .Highlands, "badlands" => .Badlands,
+        _ => fail invalid_arg("Unknown terrain '${a.preset}'. Use alpine, volcanic, coastal, highlands or badlands."),
+    }
+    let time: basalt.Time = match a.time.ascii_lower_str() {
+        "dawn" => .Dawn, "noon" => .Noon, "golden" | "golden-hour" => .Golden,
+        "dusk" | "sunset" => .Dusk, "night" => .Night,
+        _ => fail invalid_arg("Unknown time '${a.time}'. Use dawn, noon, golden, dusk or night."),
+    }
+    let sun: Option<basalt.Vec3> = .None
+    if a.sun_azimuth.is_some() || a.sun_altitude.is_some() {
+        let dir = basalt.lighting(time).sun
+        let azimuth = a.sun_azimuth ?? (dir.x.atan2(-dir.z) * 180.0 / std.f32.PI)
+        let altitude = a.sun_altitude ?? (dir.y.asin() * 180.0 / std.f32.PI)
+        bounded(azimuth, -360.0, 360.0, "--sun-azimuth")?
+        bounded(altitude, 0.0, 90.0, "--sun-altitude")?
+        sun = .Some(basalt.sun_direction(azimuth, altitude))
+    }
+    bounded(a.exposure, 0.01, 32.0, "--exposure")?
+    bounded(a.haze, 0.0, 8.0, "--haze")?
+    if a.ssaa < 1 || a.ssaa > 4 { fail invalid_arg("--ssaa must be 1, 2, 3 or 4.") }
+    if a.ssaa > 1 && a.output.is_none() && a.frames.is_none() {
+        fail invalid_arg("Use --ssaa with --export or --frames.")
+    }
+    basalt.Settings {
+        quality, mode, preset, time, seed: a.seed, sun, exposure: a.exposure
+        haze: a.haze, water: !a.no_water, samples: a.ssaa, serial: a.serial
+    }
+}

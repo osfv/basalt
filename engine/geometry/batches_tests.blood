@@ -1,0 +1,43 @@
+namespace basalt
+
+test "chunk batches agree with row-major submission in every view quadrant" {
+    provide { std.tasks.PoolTasks } {
+        let vertices = patch_vertices(162, 107)
+        let g = Grid.new(vertices, 162, 107, 1.0)
+        let expected = Raster.new(101, 59)
+        let actual = Raster.new(101, 59)
+        let batches = Vec.filled<Raster>(7, staging(101, 59))
+        let projection = perspective(63.0, 101.0 / 59.0, 0.1, 200.0)
+        for i in 0..16u64 {
+            let camera = Camera {
+                position: v3(76.0, 10.0, 44.0)
+                yaw: i.to_f32() * (std.f32.PI / 8.0), pitch: -0.26, fov: 63.0
+            }
+            let m = projection.mul(camera.view_matrix())
+            choose_lod(mut g, 59, camera, 7.5)
+            let f = Frustum.from_matrix(m)
+            expected.begin()
+            for k in 0..g.chunks.len() {
+                if f.intersects(g.chunks[k].bounds) {
+                    draw_chunk(mut expected, vertices, g, k, m, .Normals)
+                }
+            }
+            expected.draw(Texture.empty(), false)
+            let stats = setup_batches(mut batches, vertices, g, m, .Normals)
+            draw_tiles(mut actual, Texture.empty(), false, batches)
+            assert stats.visible == expected.stats.visible && stats.visible > 0
+            for j in 0..expected.samples.len() {
+                assert expected.samples[j].depth == actual.samples[j].depth
+                assert expected.samples[j].color == actual.samples[j].color
+            }
+        }
+    }
+}
+
+test "empty chunk grid accepts an empty draw" {
+    let r = Raster.new(1, 1)
+    let g = Grid.empty()
+    let vertices: Vec<Vertex> = []
+    submit_grid(mut r, vertices, g, Mat4.identity(), .Shaded)
+    assert r.faces.is_empty()
+}

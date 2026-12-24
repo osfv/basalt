@@ -1,0 +1,112 @@
+namespace basalt
+
+// Only generated grids opt in. Original vertices and the boundaries of
+// the measured grid stay fixed, including beside the widening outer cells.
+@derive(Copy)
+priv struct Refinement {
+    priv cell: f32 = 0.0
+    priv seed: u64 = 0
+    priv eye: Vec3 = Vec3 {}
+    priv radius: f32 = 0.0
+}
+
+@inline
+priv fn influence(g: Grid, x: u64, z: u64, p: Vec3) -> f32 {
+    let edge = g.border + 1
+    if x < edge || z < edge || x >= g.width - edge || z >= g.height - edge { return 0.0 }
+    let distance = p.sub(g.detail.eye).length()
+    1.0 - ramp(0.35 * g.detail.radius, g.detail.radius, distance)
+}
+
+// Hermite correction to a straight edge. Limit the endpoint slopes to
+// avoid overshooting sharp crests or reversing a monotone segment.
+priv fn bend(a: Vertex, b: Vertex, t: f32) -> f32 {
+    let d = b.position.sub(a.position)
+    let change = d.y
+    let lo = (2.0 * change).min(0.0)
+    let hi = (2.0 * change).max(0.0)
+    let before = (-(a.normal.x * d.x + a.normal.z * d.z) / a.normal.y.max(0.0001)).clamp(lo, hi)
+    let after = (-(b.normal.x * d.x + b.normal.z * d.z) / b.normal.y.max(0.0001)).clamp(lo, hi)
+    t * (1.0 - t) * mix(before - change, change - after, t)
+}
+
+priv struct Patch {
+    priv nw: Vertex
+    priv ne: Vertex
+    priv sw: Vertex
+    priv se: Vertex
+    priv weight: Vec4
+}
+
+priv fn refined_vertex(c: Patch, detail: Refinement, u: f32, v: f32) -> Vertex {
+    let w = c.weight
+    let edge_x = u == 0.0 || u == 1.0
+    let edge_z = v == 0.0 || v == 1.0
+    let north = morph_to(c.nw, c.ne, u)
+    let south = morph_to(c.sw, c.se, u)
+    let p = morph_to(north, south, v)
+    if edge_x && edge_z { return p }
+    // Both sides use exactly the same endpoint weights. An inactive edge
+    // reduces to its two original vertices and cannot leave a T-junction.
+    let amount = mix(mix(w.x, w.y, u), mix(w.z, w.w, u), v)
+    if amount == 0.0 {
+        if edge_x { return north }
+        return if v == 0.0 { c.nw } else { c.sw }
+    }
+    let base = p.position.y
+    if !edge_x && !edge_z {
+        let side = if u > v { c.ne.position.y } else { c.sw.position.y }
+        base = c.nw.position.y * (1.0 - u.max(v)) + side * (u - v).abs() + c.se.position.y * u.min(v)
+    }
+    let dx = mix(bend(c.nw, c.ne, u), bend(c.sw, c.se, u), v)
+    let dz = mix(bend(c.nw, c.sw, v), bend(c.ne, c.se, v), u)
+    let freq = 1.37 / detail.cell
+    let ridge = terrain.noise(detail.seed ^ 5687, p.position.x * freq, p.position.z * freq)
+    let strength = 1.0 - ((2.0 * u - 1.0) * (2.0 * v - 1.0)).abs()
+    let height = p.position.y + dx + dz + 0.115 * detail.cell * strength * ridge
+    // Keep the original bounds conservative for frustum culling. On a
+    // shared edge use only its two endpoints so both chunks agree.
+    let nw = c.nw.position.y
+    let ne = c.ne.position.y
+    let sw = c.sw.position.y
+    let se = c.se.position.y
+    let (min_y, max_y) = if edge_x {
+        let a = north.position.y
+        let b = south.position.y
+        (a.min(b), a.max(b))
+    } else if v == 0.0 { (nw.min(ne), nw.max(ne)) }
+    else if v == 1.0 { (sw.min(se), sw.max(se)) }
+    else { (nw.min(ne).min(sw.min(se)), nw.max(ne).max(sw.max(se))) }
+    p.position.y = mix(base, height, amount).clamp(min_y, max_y)
+    p
+}
+
+priv fn refine_cell(mut r: Raster, vertices: [Vertex], g: Grid, c: Chunk, seam: Seam,
+    x: u64, z: u64, matrix: Mat4, mode: Mode) -> bool {
+    // A steep cliff can reach the eye while the adjacent plateau is far
+    // enough to collapse vertices. Start from the shared, morphed edge.
+    let nw = terrain_vertex(vertices, g.width, c, seam, x, z)
+    let ne = terrain_vertex(vertices, g.width, c, seam, x + 1, z)
+    let sw = terrain_vertex(vertices, g.width, c, seam, x, z + 1)
+    let se = terrain_vertex(vertices, g.width, c, seam, x + 1, z + 1)
+    let weight = v4(influence(g, x, z, nw.position), influence(g, x + 1, z, ne.position),
+        influence(g, x, z + 1, sw.position), influence(g, x + 1, z + 1, se.position))
+    if (weight == Vec4 {}) { return false }
+    let patch = Patch { nw, ne, sw, se, weight }
+    let start = r.cache.len()
+    for j in 0..5u64 {
+        for i in 0..5u64 {
+            let v = refined_vertex(patch, g.detail, i.to_f32() * 0.25, j.to_f32() * 0.25)
+            transform_vertex(mut r, v, matrix, mode)
+        }
+    }
+    for j in 0..4u64 {
+        for i in 0..4u64 {
+            let a = start + j * 5 + i
+            indexed_face(mut r, a, a + 5, a + 6)
+            indexed_face(mut r, a, a + 6, a + 1)
+        }
+    }
+    r.cache.truncate(start)
+    true
+}

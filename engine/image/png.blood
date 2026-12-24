@@ -1,0 +1,63 @@
+namespace basalt
+
+priv fn chunk(mut out: std.bytes.Bytes, tag: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(tag), data))
+}
+
+/// Encode the final top-down framebuffer, without any native window overlays.
+pub fn encode_png(frame: Frame) -> Vec<u8>
+    requires frame.width >= 1 && frame.height >= 1 && frame.width <= 16384 && frame.height <= 16384
+        && frame.width * frame.height == frame.pixels.len()
+{
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(frame.width.to_u32())
+    header.push_u32_be(frame.height.to_u32())
+    header.push_bytes(b"\x08\x02\0\0\0")
+    let raw = std.bytes.Bytes.with_capacity((3 * frame.width + 1) * frame.height)
+    for y in 0..frame.height {
+        // Sub filter. Each channel wraps independently, as specified by PNG.
+        raw.push_byte(1)
+        let prev: u32 = 0
+        for x in 0..frame.width {
+            let p = frame.pixels[y * frame.width + x]
+            raw.push_byte((p >> 16).wrapping_sub(prev >> 16).to_u8())
+            raw.push_byte((p >> 8).wrapping_sub(prev >> 8).to_u8())
+            raw.push_byte(p.wrapping_sub(prev).to_u8())
+            prev = p
+        }
+    }
+    let data = std.compress.deflate.deflate_zlib_level(raw, 3)
+    let png = std.bytes.Bytes.with_capacity(57 + data.len())
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut png, b"IHDR", header)
+    chunk(mut png, b"IDAT", data)
+    chunk(mut png, b"IEND", b"")
+    std.bytes.Bytes.into_vec(move png)
+}
+
+priv fn discard_png(path: str, cause: std.sys.IoKind) -> Error needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, .. } => return Error {
+            message: "Could not write '$path' ($cause) or remove the incomplete file ($kind)."
+        },
+    }
+    Error { message: "Could not write '$path' ($cause)." }
+}
+
+/// Create a new PNG without replacing an existing file.
+pub fn write_png(frame: Frame, path: str) needs { std.sys.Fs } fails { Error } {
+    let bytes = encode_png(frame)
+    // Another process may have created the file since sequence preflight.
+    // Open exclusively after encoding so that even a late conflict is harmless.
+    let fd = std.sys.Fs.open(path, .CreateNew) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail Error { message: "'$path' already exists. Choose a new filename." },
+        std.sys.IoError { kind, .. } => fail Error { message: "Could not create '$path' ($kind)." },
+    }
+    let written = try std.sys.Fs.write_all(fd, bytes)
+    let closed = try std.sys.Fs.close(move fd)
+    if written is .Err(err) { fail discard_png(path, err.kind) }
+    if closed is .Err(err) { fail discard_png(path, err.kind) }
+}

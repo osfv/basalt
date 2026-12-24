@@ -1,0 +1,267 @@
+namespace basalt
+
+priv fn test_landscape(width: u64, height: u64, settings: Settings) -> Engine needs { std.tasks.Tasks } fails { Error } {
+    let c = terrain.Config { seed: settings.seed, width: 113, height: 97 }
+    let h = terrain.generate(c)?
+    let s = height_scene(h, settings, .Some(c))?
+    engine(move s, settings, width, height)
+}
+
+test "parallel tiles match a serial frame across tail rows, camera motion and all modes" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(171, 97, Settings {})?
+        for mode in [Mode.Shaded, Mode.Normals, Mode.Wireframe, Mode.Depth, Mode.Elevation] {
+            e.mode = mode
+            e.settings.serial = true
+            render(mut e)
+            let reference = e.frame.pixels.clone()
+            let depths = e.buffer.samples.clone()
+            let stats = e.stats
+            assert stats.visible > 0
+            e.settings.serial = false
+            render(mut e)
+            assert e.frame.pixels == reference
+            assert stats.visible == e.stats.visible && stats.culled == e.stats.culled
+            for i in 0..depths.len() {
+                assert e.buffer.samples[i].depth == depths[i].depth
+            }
+            e.camera.position.x += 64.0
+        }
+    }
+}
+
+test "deterministic headless scene, resizing and distinct terrain seeds" {
+    provide { std.tasks.PoolTasks } {
+        let a = test_landscape(149, 83, Settings {})?
+        render(mut a)
+        let png = encode_png(a.frame)
+        let first = a.frame.pixels.clone()
+        a.camera = cinematic(a, 0.41)
+        render(mut a)
+        assert a.frame.pixels != first
+        a.camera = a.home
+        resize(mut a, 95, 37)
+        render(mut a)
+        assert a.buffer.samples.len() == 95 * 37
+        resize(mut a, 149, 83)
+        render(mut a)
+        assert encode_png(a.frame) == png
+        let b = test_landscape(149, 83, Settings {})?
+        render(mut b)
+        assert encode_png(b.frame) == png
+        let c = test_landscape(149, 83, Settings { seed: 7777 })?
+        render(mut c)
+        let changed: u64 = 0
+        for i in 0..first.len() {
+            if first[i] != c.frame.pixels[i] { changed += 1 }
+        }
+        assert changed * 2 > first.len()
+    }
+}
+
+test "supersampling resolves linear samples to the requested image size" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(97, 59, Settings { samples: 2 })?
+        render(mut e)
+        let first = e.frame.pixels.clone()
+        assert e.buffer.width == 194 && e.buffer.height == 118
+        assert first.len() == 97 * 59
+        e.settings.serial = true
+        render(mut e)
+        assert e.frame.pixels == first
+    }
+}
+
+test "cinematic frames are deterministic, stay above terrain and close the loop" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(69, 35, Settings {})?
+        for i in 0..120u64 {
+            let t = i.to_f32() / 120.0
+            let a = cinematic(e, t)
+            let b = cinematic(e, t)
+            assert a.position == b.position && a.pitch == b.pitch && a.yaw == b.yaw
+            assert a.position.y > e.scene.ground(a.position.x, a.position.z)
+        }
+        assert cinematic(e, 0.0).position.sub(cinematic(e, 1.0).position).length() < 0.01
+    }
+}
+
+test "a dry survey below sea level starts the cinematic at the chosen altitude" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 2, height: 2, dx: 64.0, dz: 64.0, sea: 0.5
+            heights: [-500.0, -500.0, -500.0, -500.0]
+        }
+        let options = Settings { water: false, mode: .Normals }
+        let s = height_scene(h, options, .None)?
+        let e = engine(move s, options, 64, 64)
+        assert e.home.position.y < e.scene.sea
+        assert cinematic(e, 0.0).position == e.home.position
+    }
+}
+
+test "a small terrain at a large datum fails cleanly if the camera cannot clear it" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 2, height: 2, dx: 0.005, dz: 0.005, sea: 0.0
+            heights: [1e6, 1e6, 1e6, 1e6]
+        }
+        assert (try height_scene(h, Settings {}, .None)).is_err()
+    }
+}
+
+test "indexed OBJ mesh scene, view transforms and complete frustum rejection" {
+    provide { std.tasks.PoolTasks } {
+        let options = Settings {}
+        let m = quad()
+        let scene = mesh_scene(move m, options)?
+        let e = engine(move scene, options, 96, 59)
+        render(mut e)
+        assert e.stats.visible >= 1 && e.grid_width == 0
+        e.camera.yaw += std.f32.PI
+        render(mut e)
+        assert e.stats.visible == 0 && e.stats.culled == 2
+        for sample in e.buffer.samples { assert sample.depth == 0.0 }
+    }
+}
+
+test "cinematic frames preserve the first pose and do not spin at a vertical pitch" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(128, 72, Settings {})?
+        for pitch in [-std.f32.PI * 0.5, 0.27, std.f32.PI * 0.5] {
+            e.home.pitch = pitch
+            e.home.yaw = 0.7
+            for t in [0.0f32, 1.0] {
+                let pose = cinematic(e, t)
+                assert pose.position == e.home.position
+                assert pose.yaw == e.home.yaw && pose.pitch == pitch
+            }
+            let next = cinematic(e, 1.0 / 450.0)
+            assert next.right().dot(e.home.right()) > 0.9999
+        }
+    }
+}
+
+test "a small mesh remains visible at large survey coordinates" {
+    provide { std.tasks.PoolTasks } {
+        let model = Mat4.translation(v3(0.0, 0.0, 5020000.0)).mul(Mat4.scaling(v3(100.0, 100.0, 1.0)))
+        let m = quad().transformed(model)?
+        let scene = mesh_scene(move m, Settings {})?
+        let e = engine(move scene, Settings {}, 101, 101)
+        e.camera = Camera { position: v3(0.0, 0.0, 5020100.0), fov: 90.0 }
+        render(mut e)
+        assert e.stats.visible == 2
+        assert (e.buffer.samples[5100].depth - 0.01).abs() < 1e-6
+    }
+}
+
+test "sample budget handles invalid sizes without overflow" {
+    assert supports_frame(3840, 2160, 2)
+    assert supports_frame(16384, 2160, 1)
+    assert !supports_frame(16384, 2161, 1)
+    assert !supports_frame(3840, 2160, 3)
+    assert !supports_frame(0, 10, 4)
+    assert !supports_frame(10, 10, 0)
+    assert !supports_frame(std.u64.MAX, 2, 1)
+}
+
+test "the camera clears the high diagonal of a saddle-shaped survey cell" {
+    provide { std.tasks.PoolTasks } {
+        let h = Heightfield {
+            width: 2, height: 2, dx: 64.0, dz: 64.0, sea: 0.0
+            heights: [1000.0, 0.0, 0.0, 1000.0]
+        }
+        let options = Settings { mode: .Normals }
+        let s = height_scene(h, options, .None)?
+        let e = engine(move s, options, 96, 54)
+        render(mut e)
+        assert e.stats.visible > 0
+        for i in 0..120u64 {
+            let p = cinematic(e, i.to_f32() / 120.0).position
+            let surface = 1000.0 * (1.0 - (p.x - p.z).abs() / 64.0)
+            assert p.y > surface
+        }
+    }
+}
+
+test "a cinematic pass climbs before a narrow ridge and clears it without a jolt" {
+    provide { std.tasks.PoolTasks } {
+        let heights = Vec.filled<f32>(65 * 65, 0.0)
+        for i in 0..65u64 { heights[29 * 65 + i] = 5.0 }
+        let h = Heightfield { width: 65, height: 65, dx: 1.0, dz: 1.0, sea: -1.0, heights }
+        let s = height_scene(h, Settings {}, .None)?
+        s.home = Camera { position: v3(0.0, 2.0, 0.0) }
+        let e = engine(move s, Settings {}, 64, 36)
+        let a = cinematic(e, -1.0 / 450.0).position.y
+        let b = cinematic(e, 0.0).position.y
+        let peak: f32 = 0.0
+        let change: f32 = 0.0
+        for i in 1..=450u64 {
+            let p = cinematic(e, i.to_f32() / 450.0).position
+            assert p.y >= e.scene.ground(p.x, p.z) + 0.8
+            peak = peak.max(p.y)
+            change = change.max((p.y - 2.0 * b + a).abs())
+            a = b
+            b = p.y
+        }
+        assert peak > 5.8 && change < 0.035
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn repeat_draw(mut e: Engine) needs { std.tasks.Tasks } {
+    render(mut e)
+}
+
+test "steady serial drawing reuses the geometry, reflection and pixel buffers" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(171, 97, Settings { serial: true })?
+        render(mut e)
+        let before = e.frame.pixels[171 * 80 + 86]
+        repeat_draw(mut e)
+        assert e.frame.pixels[171 * 80 + 86] == before
+    }
+}
+
+test "a long narrow imported strip keeps the automatic flight inside the survey" {
+    provide { std.tasks.PoolTasks } {
+        let options = Settings {}
+        let h = Heightfield {
+            width: 7, height: 97, dx: 1.0, dz: 1.0, sea: 0.0
+            heights: Vec.filled<f32>(7 * 97, 0.0)
+        }
+        let s = height_scene(h, options, .None)?
+        let e = engine(move s, options, 32, 18)
+        for i in 0..300u64 {
+            let p = cinematic(e, i.to_f32() / 300.0).position
+            assert p.x.abs() <= 3.0 && p.z.abs() <= 48.0
+        }
+    }
+}
+
+test "cinematic flight follows the widening cells outside the primary grid" {
+    provide { std.tasks.PoolTasks } {
+        let cfg = terrain.Config { width: 113, height: 97 }
+        let h = terrain.generate(cfg)?
+        let scene = height_scene(h, Settings {}, .Some(cfg))?
+        scene.home = Camera { position: v3(2000.0, 300.0, -5900.0), fov: 48.0 }
+        let e = engine(move scene, Settings {}, 80, 45)
+        let p = cinematic(e, 49.0 / 120.0).position
+        assert p.z < e.scene.bounds.lo.z
+        // At these coordinates the intersected outer triangle rises above
+        // the last interior row. Interpolate directly along its NW-SE split.
+        let w = e.scene.grid.width
+        let i: u64 = 0
+        let j: u64 = 0
+        let vertices = e.scene.mesh.vertices
+        while i + 2 < w && vertices[i + 1].position.x <= p.x { i += 1 }
+        while j + 2 < e.scene.grid.height && vertices[(j + 1) * w].position.z <= p.z { j += 1 }
+        let a = vertices[j * w + i].position
+        let b = vertices[(j + 1) * w + i + 1].position
+        let u = (p.x - a.x) / (b.x - a.x)
+        let v = (p.z - a.z) / (b.z - a.z)
+        let side = vertices[j * w + i + (if u >= v { 1u64 } else { w })].position.y
+        let y = a.y + (side - a.y) * (u - v).abs() + (b.y - a.y) * u.min(v)
+        assert p.y >= y + 0.012 * e.extent
+    }
+}

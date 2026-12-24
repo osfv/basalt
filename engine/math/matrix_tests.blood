@@ -1,0 +1,58 @@
+namespace basalt
+
+test "camera preserves the horizontal axis when looking straight up or down" {
+    for pitch in [std.f32.HALF_PI, -std.f32.HALF_PI] {
+        let c = Camera { position: Vec3 {}, pitch, yaw: 0.47 }
+        assert c.view_matrix().a.xyz().dot(c.right()) > 0.99999
+    }
+    let close = Camera.aim(Vec3 {}, v3(0.0001, 1.0, 0.0), 40.0)
+    assert close.forward().x > 0.00009
+}
+
+test "TRS composition, homogeneous directions and inverse transpose" {
+    let s = Mat4.scaling(v3(2.0, 1.0, 0.5))
+    let r = Mat4.rotation(Vec3 { y: 1.0 }, std.f32.HALF_PI)
+    let m = Mat4.translation(v3(5.0, -2.0, 1.0)).mul(r).mul(s)
+    let p = m.apply(v4(1.0, 0.0, 0.0, 1.0))
+    assert p.sub(v4(5.0, -2.0, -1.0, 1.0)).length() < 1e-5
+    let tangent = m.apply(v4(1.0, 1.0, 0.0, 0.0))
+    let normal = m.linear().normal_matrix() ?? s.linear()
+    assert tangent.xyz().dot(normal.apply(v3(1.0, -1.0, 0.0))).abs() < 1e-6
+    assert Mat4.scaling(Vec3 {}).linear().normal_matrix().is_none()
+    assert s.linear().transpose().apply(v3(0.0, 0.0, 2.0)) == Vec3 { z: 1.0 }
+}
+
+test "camera aim and pole fallback are orthonormal" {
+    let eye = v3(6.0, 4.0, -3.0)
+    let c = Camera.aim(eye, v3(9.0, 8.0, -3.0), 55.0)
+    assert c.forward().sub(v3(0.6, 0.8, 0.0)).length() < 1e-5
+    assert c.right().dot(c.forward()).abs() < 1e-5
+    let p = c.view_matrix().apply(v4(9.0, 8.0, -3.0, 1.0))
+    assert p.sub(v4(0.0, 0.0, -5.0, 1.0)).length() < 1e-5
+    let pole = look_at(eye, eye.add(Vec3 { y: 1.0 }), Vec3 { y: 1.0 })
+    assert pole.a.xyz().length() == 1.0
+}
+
+test "near and far planes and viewport edges" {
+    let m = perspective(90.0, 2.0, 1.0, 100.0)
+    let p = m.apply(v4(2.0, 1.0, -1.0, 1.0))
+    assert p.sub(v4(1.0, 1.0, 0.0, 1.0)).length() < 1e-5
+    let q = m.apply(v4(0.0, 0.0, -100.0, 1.0))
+    assert (q.z / q.w - 1.0).abs() < 1e-6
+    let o = orthographic(4.0, 2.0, 1.0, 9.0)
+    assert o.apply(v4(-2.0, 1.0, -9.0, 1.0)) == v4(-1.0, 1.0, 1.0, 1.0)
+}
+
+test "box against all six frustum planes including straddling" {
+    let f = Frustum.from_matrix(perspective(90.0, 1.0, 1.0, 10.0))
+    let outside = [
+        v3(-3.0, 0.0, -2.0), v3(3.0, 0.0, -2.0), v3(0.0, -3.0, -2.0),
+        v3(0.0, 3.0, -2.0), v3(0.0, 0.0, -0.5), v3(0.0, 0.0, -11.0)
+    ]
+    for p in outside {
+        let bounds = Aabb.point(p)
+        assert !f.intersects(bounds)
+        bounds.grow(v3(0.0, 0.0, -2.0))
+        assert f.intersects(bounds)
+    }
+}

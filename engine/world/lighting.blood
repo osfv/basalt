@@ -1,0 +1,134 @@
+namespace basalt
+
+@derive(Copy, Eq)
+pub enum Time { Dawn, Noon, Golden, Dusk, Night }
+
+/// Linear RGB light and atmosphere parameters. The sun vector points towards the light.
+@derive(Copy)
+pub struct Light {
+    pub sun: Vec3
+    pub direct: Vec3
+    pub ambient: Vec3
+    pub horizon: Vec3
+    pub zenith: Vec3
+    pub haze: f32
+}
+
+pub fn lighting(time: Time) -> Light {
+    match time {
+        .Dawn => Light {
+            sun: v3(0.52, 0.19, -0.83).normalize()
+            direct: v3(2.4, 1.05, 0.61), ambient: v3(0.18, 0.225, 0.35)
+            horizon: v3(0.95, 0.45, 0.29), zenith: v3(0.035, 0.075, 0.19), haze: 1.04
+        },
+        .Noon => Light {
+            sun: v3(0.61, 0.81, 0.29).normalize()
+            direct: v3(1.24, 1.19, 1.10), ambient: v3(0.18, 0.245, 0.36)
+            horizon: v3(0.65, 0.81, 0.94), zenith: v3(0.025, 0.098, 0.224), haze: 0.63
+        },
+        .Golden => Light {
+            sun: sun_direction(-103.0, 17.0)
+            direct: v3(2.14, 1.205, 0.61), ambient: v3(0.133, 0.184, 0.292)
+            horizon: v3(0.74, 0.585, 0.455), zenith: v3(0.022, 0.060, 0.121), haze: 0.95
+        },
+        .Dusk => Light {
+            sun: v3(-0.37, 0.14, -0.92).normalize()
+            direct: v3(1.98, 0.70, 0.35), ambient: v3(0.158, 0.19, 0.295)
+            horizon: v3(0.67, 0.26, 0.16), zenith: v3(0.023, 0.036, 0.105), haze: 0.52
+        },
+        .Night => Light {
+            sun: v3(0.39, 0.30, -0.87).normalize()
+            direct: v3(0.18, 0.24, 0.32), ambient: v3(0.057, 0.079, 0.141)
+            horizon: v3(0.066, 0.101, 0.158), zenith: v3(0.002, 0.005, 0.019), haze: 0.72
+        },
+    }
+}
+
+/// Azimuth zero points north (-Z), increasing towards +X. Both angles are degrees.
+pub fn sun_direction(azimuth: f32, altitude: f32) -> Vec3 {
+    let a = azimuth * (std.f32.PI / 180.0)
+    let e = altitude * (std.f32.PI / 180.0)
+    v3(a.sin() * e.cos(), e.sin(), -a.cos() * e.cos())
+}
+
+/// Sweep away from the sun, carrying the highest blocking ray to the next grid line.
+priv fn visibility(h: Heightfield, sun: Vec3) -> Vec<f32> {
+    let xs = expanded_axis(h.width, h.dx, 0)
+    let zs = expanded_axis(h.height, h.dz, 0)
+    sweep_shadows(h.heights, xs, zs, sun, h.dx, h.dz)
+}
+
+// At each row, project back into the previous one in world coordinates.
+// The projected points stay ordered, so one cursor walks the nonuniform
+// neighbour intervals. This also handles long shadows across the grid boundary.
+priv fn sweep_shadows(heights: [f32], xs: [f32], zs: [f32], sun: Vec3, dx: f32, dz: f32) -> Vec<f32> {
+    let along_x = (sun.x / dx).abs() >= (sun.z / dz).abs()
+    let major = if along_x { sun.x } else { sun.z }
+    let minor = if along_x { sun.z } else { sun.x }
+    let result = Vec.filled<f32>(heights.len(), 1.0)
+    if major.abs() < 1e-8 { return result }
+    let axis = if along_x { xs } else { zs }
+    let cross_axis = if along_x { zs } else { xs }
+    let count = cross_axis.len()
+    let width = xs.len()
+    let prev = Vec.filled<f32>(count, 0.0)
+    let next = Vec.filled<f32>(count, 0.0)
+    for step in 0..axis.len() {
+        let i = if major > 0.0 { axis.len() - 1 - step } else { step }
+        let spacing = if step == 0 { 0.0 } else if major > 0.0 { axis[i + 1] - axis[i] } else { axis[i] - axis[i - 1] }
+        let run = spacing / major.abs()
+        let shift = minor * run
+        let drop = sun.y * run
+        let k: u64 = 0
+        for j in 0..count {
+            let at = if along_x { j * width + i } else { i * width + j }
+            let y = heights[at]
+            let target = cross_axis[j] + shift
+            if step == 0 || target < cross_axis[0] || target > cross_axis[count - 1] {
+                next[j] = y
+                continue
+            }
+            while k + 2 < count && cross_axis[k + 1] < target { k += 1 }
+            let interval = cross_axis[k + 1] - cross_axis[k]
+            let t = (target - cross_axis[k]) / interval
+            let projected = mix(prev[k], prev[k + 1], t) - drop
+            let softness = (spacing + interval) * 0.40
+            next[j] = projected.max(y)
+            result[at] = 1.0 - ramp(0.0, softness, projected - y)
+        }
+        std.mem.swap(mut prev, mut next)
+    }
+    result
+}
+
+@inline
+priv fn horizon(h: Heightfield, x: u64, z: u64, y: f32, radius: u64) -> f32 {
+    let x0 = if x < radius { 0u64 } else { x - radius }
+    let z0 = if z < radius { 0u64 } else { z - radius }
+    let x1 = std.num.min(x + radius, h.width - 1)
+    let z1 = std.num.min(z + radius, h.height - 1)
+    let sx = 1.0 / (radius.to_f32() * h.dx)
+    let sz = 1.0 / (radius.to_f32() * h.dz)
+    let west = (h.heights[z * h.width + x0] - y) * sx
+    let east = (h.heights[z * h.width + x1] - y) * sx
+    let north = (h.heights[z0 * h.width + x] - y) * sz
+    let south = (h.heights[z1 * h.width + x] - y) * sz
+    (saturate(west) + saturate(east) + saturate(north) + saturate(south)) * 0.25
+}
+
+priv fn occlusion(h: Heightfield, x: u64, z: u64, y: f32) -> f32 {
+    let shelter = 0.5 * horizon(h, x, z, y, 2)
+        + 0.3 * horizon(h, x, z, y, 8)
+        + 0.2 * horizon(h, x, z, y, 32)
+    let open = 1.0 - 0.93 * shelter
+    open * open
+}
+
+@inline
+priv fn illuminate(albedo: Vec3, n: Vec3, light: Light, shadow: f32, ao: f32) -> Vec3 {
+    let wrap = (0.32 + 0.68 * n.y).max(0.12)
+    // Diffuse bounce keeps rock faces readable even in deep crevices.
+    let indirect = light.ambient.scale(0.13 + 0.87 * ao * wrap)
+    let diffuse = light.direct.scale(n.dot(light.sun).max(0.0) * shadow)
+    albedo.mul(diffuse.add(indirect))
+}

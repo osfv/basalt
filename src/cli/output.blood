@@ -1,0 +1,40 @@
+namespace basalt_cli
+
+priv fn ensure_folder(folder: str) needs { std.sys.Fs } fails { basalt.Error } {
+    if !folder.is_empty() {
+        std.sys.Fs.make_dir_all(folder) catch {
+            std.sys.IoError { kind, .. } => fail basalt.Error { message: "Could not create '$folder' ($kind)." },
+        }
+    }
+}
+
+priv fn check_destination(path: str) needs { std.sys.Fs } fails { basalt.Error } {
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { kind, .. } => fail basalt.Error { message: "Could not inspect '$path' ($kind)." },
+    }
+    if exists { fail basalt.Error { message: "'$path' already exists. Choose a new filename or output directory." } }
+}
+
+priv fn frame_path(dir: str, i: u64) -> str {
+    let number = "$i"
+    let prefix = "000000"
+    let zeros = 6 - std.num.min(number.len(), 6)
+    std.path.join(dir, "frame-${prefix[..zeros]}$number.png")
+}
+
+priv fn sequence(mut e: basalt.Engine, dir: str, duration: f32, fps: u64)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { basalt.Error }
+{
+    ensure_folder(dir)?
+    let count = std.num.max(1u64, (duration * fps.to_f32()).round().to_u64())
+    for i in 0..count { check_destination(frame_path(dir, i))? }
+    for i in 0..count {
+        e.camera = basalt.cinematic(e, i.to_f32() / count.to_f32())
+        basalt.render(mut e)
+        let path = frame_path(dir, i)
+        basalt.capture(e, path)?
+        if i % fps == 0 || i + 1 == count {
+            std.sys.Stdio.eprintln("Saved ${i + 1}/$count  $path")
+        }
+    }
+}

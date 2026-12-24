@@ -1,0 +1,128 @@
+namespace basalt_cli.viewer
+
+// The last palette entry is unused for BI_RGB at 32 bits per pixel.
+@repr(C)
+@derive(Copy)
+priv struct BitmapInfo {
+    size: u32 = 40
+    width: i32
+    height: i32
+    planes: u16 = 1
+    bits: u16 = 32
+    compression: u32 = 0
+    image_size: u32 = 0
+    x_resolution: i32 = 0
+    y_resolution: i32 = 0
+    used: u32 = 0
+    important: u32 = 0
+    palette: u32 = 0
+}
+
+@target(os: "windows")
+priv extern service Gdi {
+    fn get_dc(window: u64) -> u64 = "GetDC"
+    fn release_dc(window: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn stretch(dc: u64, left: i32, top: i32, width: i32, height: i32, x: i32, y: i32,
+        src_width: i32, src_height: i32, @ptr pixels: [u32], info: BitmapInfo,
+        usage: u32, op: u32) -> i32 = "StretchDIBits"
+    fn create_dc(reference: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC"
+    fn bitmap(dc: u64, width: i32, height: i32) -> u64 = "CreateCompatibleBitmap"
+    fn blit(dc: u64, x: i32, y: i32, width: i32, height: i32, source: u64,
+        sx: i32, sy: i32, op: u32) -> i32 = "BitBlt"
+    fn select(dc: u64, object: u64) -> u64 = "SelectObject"
+    fn delete_object(object: u64) -> i32 = "DeleteObject"
+    fn font(height: i32, width: i32, angle: i32, orientation: i32, weight: i32,
+        italic: u32, underline: u32, strike: u32, charset: u32, output: u32,
+        clip: u32, quality: u32, pitch: u32, family: std.ffi.CStr) -> u64 = "CreateFontA"
+    fn background_mode(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn text_color(dc: u64, color: u32) -> u32 = "SetTextColor"
+    fn text(dc: u64, x: i32, y: i32, @ptr value: [u8], count: i32) -> i32 = "TextOutA"
+    fn stock(object: i32) -> u64 = "GetStockObject"
+    fn brush_color(dc: u64, color: u32) -> u32 = "SetDCBrushColor"
+    fn fill(dc: u64, rect: Rect, brush: u64) -> i32 = "FillRect"
+}
+
+priv const SRCCOPY: u32 = 0x00cc0020
+
+// Scale and compose offscreen. Keep a single final copy to the window
+// even with the HUD hidden, so the client never receives a partial stretch.
+priv linear struct Display {
+    dc: u64 = 0
+    bitmap: u64 = 0
+    font: u64 = 0
+    width: i32 = 0
+    height: i32 = 0
+    text_height: i32 = 0
+}
+
+priv fn clear_display(mut display: Display) needs { Gdi } {
+    // Deleting the DC deselects both owned GDI objects.
+    if display.dc != 0 { let _ = Gdi.delete_dc(display.dc) }
+    if display.bitmap != 0 { let _ = Gdi.delete_object(display.bitmap) }
+    if display.font != 0 { let _ = Gdi.delete_object(display.font) }
+    display.dc = 0
+    display.bitmap = 0
+    display.font = 0
+}
+
+priv fn close_display(move display: Display) needs { Gdi } {
+    clear_display(mut display)
+    let Display { .. } = move display
+}
+
+priv fn prepare(mut display: Display, reference: u64, width: i32, height: i32, text_height: i32)
+    needs { Win, Gdi } fails { basalt.Error } {
+    if display.dc != 0 && display.width == width && display.height == height
+        && display.text_height == text_height { return }
+    clear_display(mut display)
+    errdefer clear_display(mut display)
+    display.dc = Gdi.create_dc(reference)
+    if display.dc == 0 { fail failed("CreateCompatibleDC") }
+    display.bitmap = Gdi.bitmap(reference, width, height)
+    if display.bitmap == 0 { fail failed("CreateCompatibleBitmap") }
+    display.font = Gdi.font(-text_height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, c"Segoe UI")
+    if display.font == 0 { fail failed("CreateFontA") }
+    if Gdi.select(display.dc, display.bitmap) == 0 || Gdi.select(display.dc, display.font) == 0 {
+        fail failed("SelectObject")
+    }
+    if Gdi.background_mode(display.dc, 1) == 0 { fail failed("SetBkMode") }
+    display.width = width
+    display.height = height
+    display.text_height = text_height
+}
+
+priv fn draw_frame(dc: u64, frame: basalt.Frame, width: i32, height: i32)
+    needs { Win, Gdi } fails { basalt.Error } {
+    if frame.width == 0 || frame.height == 0 || frame.width > 0x7fffffff
+        || frame.height > 0x7fffffff || frame.pixels.len() != frame.width * frame.height {
+        fail basalt.Error { message: "Invalid framebuffer dimensions for a 32-bit Windows bitmap" }
+    }
+    let info = BitmapInfo { width: frame.width.to_i32(), height: -frame.height.to_i32() }
+    let rows = Gdi.stretch(dc, 0, 0, width, height, 0, 0, info.width, -info.height, frame.pixels, info, 0, SRCCOPY)
+    if rows == 0 { fail failed("StretchDIBits") }
+}
+
+priv fn present(handle: u64, mut display: Display, engine: basalt.Engine,
+    client: Rect, hud: Hud, nav: Navigation) needs { Win, Gdi } fails { basalt.Error } {
+    let dc = Gdi.get_dc(handle)
+    if dc == 0 { fail failed("GetDC") }
+    defer { let _ = Gdi.release_dc(handle, dc) }
+    let w = client.right
+    let h = client.bottom
+    let geometry = layout(hud, w, h, Win.window_dpi(handle))
+    let scale = geometry.scale
+    prepare(mut display, dc, w, h, std.num.max(1, px(15, scale)))?
+    let back = display.dc
+    draw_frame(back, engine.frame, w, h)?
+    match hud.overlay {
+        .Off => ()
+        .Controls => controls(back, geometry)?
+        .Stats => statistics(back, scale, hud, nav, engine)?
+    }
+    if hud.remaining > 0.0 {
+        let p = panel(back, scale, h - px(56, scale), 308, 40)?
+        put(p, 16, 10, hud.notice, INK)?
+    }
+    if Gdi.blit(dc, 0, 0, w, h, back, 0, 0, SRCCOPY) == 0 { fail failed("BitBlt") }
+}

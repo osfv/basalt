@@ -1,0 +1,104 @@
+namespace basalt
+
+priv struct Habitat {
+    priv preset: terrain.Preset
+    priv seed: u64
+    priv sea: f32
+    priv relief: f32
+    priv size: f32
+    priv light: Light
+}
+
+@derive(Copy)
+priv struct Slope {
+    priv normal: Vec3
+    priv hollow: f32
+}
+
+priv fn slope_at(h: Heightfield, x: u64, z: u64, y: f32) -> Slope {
+    let x0 = if x == 0 { 0u64 } else { x - 1 }
+    let z0 = if z == 0 { 0u64 } else { z - 1 }
+    let x1 = std.num.min(x + 1, h.width - 1)
+    let z1 = std.num.min(z + 1, h.height - 1)
+    let a = h.heights[z * h.width + x0]
+    let b = h.heights[z * h.width + x1]
+    let c = h.heights[z0 * h.width + x]
+    let d = h.heights[z1 * h.width + x]
+    let nx = (a - b) / ((x1 - x0).to_f32() * h.dx)
+    let nz = (c - d) / ((z1 - z0).to_f32() * h.dz)
+    let hollow = ((a + b - 2.0 * y) / h.dx + (c + d - 2.0 * y) / h.dz) * 0.5
+    Slope { normal: v3(nx, 1.0, nz).normalize(), hollow: hollow.clamp(-1.0, 1.0) }
+}
+
+priv fn ground_color(env: Habitat, p: Vec3, s: Slope) -> Vec3 {
+    material_at(env, p, s, 0.0)
+}
+
+priv fn material_at(env: Habitat, p: Vec3, s: Slope, footprint: f32) -> Vec3 {
+    let u = p.x / env.size
+    let v = p.z / env.size
+    let altitude = (p.y - env.sea) / env.relief
+    let up = s.normal.y
+    let stain = terrain.noise(env.seed ^ 191, u * 18.0, v * 18.0) * (1.0 - ramp(0.012, 0.046, footprint))
+    let detail = 1.0 - ramp(0.0015, 0.008, footprint)
+    let crag = terrain.noise(env.seed ^ 323, u * 112.0 + altitude * 8.0, v * 112.0) * detail
+    let grain = terrain.noise(env.seed ^ 401, u * 264.0, v * 264.0) * detail
+    let irregular = 0.066 * stain + 0.064 * crag + 0.038 * grain
+    let exposed = ramp(0.68, 0.95, up + irregular)
+    let basalt_rock = v3(0.039, 0.043, 0.049)
+    let stone = v3(0.196, 0.186, 0.179)
+    let veins = terrain.noise(env.seed ^ 917, 155.0 * u + 69.0 * altitude, 116.0 * v + 3.5 * stain) * detail
+    let rock = basalt_rock.lerp(stone, saturate(0.35 + 0.28 * stain + 0.29 * crag + 0.21 * s.normal.z + 0.37 * veins))
+    let sand = v3(0.59, 0.45, 0.275)
+    let soil = v3(0.154, 0.107, 0.057)
+    let grass = v3(0.022, 0.055, 0.022).lerp(v3(0.118, 0.145, 0.059), saturate(0.5 + stain))
+    let color = rock
+    let snow: f32 = 0.0
+    match env.preset {
+        .Volcanic => {
+            let oxide = v3(0.27, 0.105, 0.04)
+            color = basalt_rock.lerp(rock, 0.40 + 0.30 * crag)
+            color = color.lerp(oxide, ramp(0.36, 0.86, altitude + irregular + 0.18 * stain) * 0.66)
+        },
+        .Badlands => {
+            let strata = altitude * 98.0 + u * 11.0 + stain * 0.9
+            let band = 0.46 + 0.26 * strata.sin() + 0.20 * (strata * 2.3).sin()
+            color = v3(0.255, 0.077, 0.036).lerp(v3(0.62, 0.318, 0.146), band)
+            color = color.lerp(sand, exposed * 0.55)
+        },
+        _ => {
+            let upper = if env.preset == .Alpine { 0.34 } else { 0.58 }
+            let ground = soil.lerp(grass, ramp(-0.70, -0.10, stain + 0.37 * crag))
+            let meadow = exposed * (1.0 - ramp(upper - 0.11, upper + 0.09, altitude + irregular))
+            color = color.lerp(ground, meadow)
+            let beach = (1.0 - ramp(-0.001, 0.010, altitude + irregular * 0.03)) * exposed
+                * (if env.preset == .Coastal { 0.92 } else { 0.18 })
+            color = color.lerp(sand, beach)
+            if env.preset == .Alpine || env.preset == .Highlands {
+                let line = if env.preset == .Alpine { 0.433 } else { 0.63 }
+                let cold = ramp(line, line + 0.30, altitude)
+                let drift = altitude + 0.65 * irregular + 0.20 * s.hollow - 0.043 * s.normal.z
+                let retention = ramp(0.555 - 0.29 * cold, 0.79 - 0.22 * cold,
+                    up + 0.13 * crag + 0.36 * s.hollow + 0.15 * veins)
+                snow = ramp(line - 0.036, line + 0.024, drift) * retention
+                color = color.lerp(v3(0.88, 0.916, 0.96), snow)
+            }
+        },
+    }
+    let roughness = 1.0 + (0.13 * crag + 0.22 * grain - 0.18 * s.hollow) * (1.0 - 0.78 * snow)
+    let wet = 1.0 - ramp(0.0, 0.0045, altitude + 0.0015 * grain)
+    color.scale(roughness * (1.0 - 0.26 * wet))
+}
+
+priv fn grid_vertex(h: Heightfield, x: u64, z: u64, env: Habitat, visibility: f32) -> Vertex {
+    let y = h.heights[z * h.width + x]
+    let px = (x.to_f32() - 0.5 * (h.width - 1).to_f32()) * h.dx
+    let pz = (z.to_f32() - 0.5 * (h.height - 1).to_f32()) * h.dz
+    let position = v3(px, y, pz)
+    let s = slope_at(h, x, z, y)
+    let albedo = ground_color(env, position, s)
+    let ao = occlusion(h, x, z, y)
+    let color = illuminate(albedo, s.normal, env.light, visibility, ao)
+    let uv = v2((x.to_f32() + 0.5) / h.width.to_f32(), (z.to_f32() + 0.5) / h.height.to_f32())
+    Vertex { position, normal: s.normal, uv, color }
+}

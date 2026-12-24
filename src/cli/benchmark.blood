@@ -1,0 +1,81 @@
+namespace basalt_cli
+
+priv const WARMUP: u64 = 12
+priv const FRAMES: u64 = 120
+
+priv fn decimal2(x: f64) -> str {
+    let n = (x * 100.0).round().to_u64()
+    "${n / 100}.${(n / 10) % 10}${n % 10}"
+}
+
+priv fn percentile(sorted: [u64], p: u64) -> u64
+    requires sorted.len() > 0 && p >= 1 && p <= 100
+{
+    sorted[(p * sorted.len() + 99) / 100 - 1]
+}
+
+/// Wall time includes setup, culling, draws, shading and the final resolve. The
+/// same fixed path is replayed with no presentation, file IO or per-frame logging.
+priv fn benchmark(mut e: basalt.Engine, a: Args) needs { std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
+    let times = Vec.with_capacity<u64>(FRAMES)
+    let total: u64 = 0
+    let triangles: u64 = 0
+    let reflections: u64 = 0
+    let setup: u64 = 0
+    let raster: u64 = 0
+    let resolve: u64 = 0
+    for i in 0..WARMUP {
+        e.camera = basalt.cinematic(e, i.to_f32() / FRAMES.to_f32())
+        basalt.render(mut e)
+    }
+    for i in 0..FRAMES {
+        let start = std.perf.now_ns()
+        e.camera = basalt.cinematic(e, i.to_f32() / FRAMES.to_f32())
+        let phases = basalt.render_frame(mut e)
+        let dt = std.perf.now_ns() - start
+        reflections += phases.reflection
+        setup += phases.setup
+        raster += phases.raster
+        resolve += phases.resolve
+        times.push(dt)
+        total += dt
+        triangles += e.stats.visible
+    }
+    times.sort()
+    let seconds = total.to_f64() / 1e9
+    let fps = decimal2(FRAMES.to_f64() / seconds)
+    let ms = decimal2(total.to_f64() / (1e6 * FRAMES.to_f64()))
+    let median = decimal2((times[FRAMES / 2 - 1] + times[FRAMES / 2]).to_f64() / 2e6)
+    let p95 = decimal2(percentile(times, 95).to_f64() / 1e6)
+    let p99 = decimal2(percentile(times, 99).to_f64() / 1e6)
+    let rate = decimal2(triangles.to_f64() / (seconds * 1e6))
+    let source = if a.input is .Some(path) { path.clone() } else { a.preset.clone() }
+    let workers = if a.serial { 1u64 } else { std.tasks.Tasks.width() }
+    let divisor = FRAMES.to_f64() * 1e6
+    let reflection_ms = decimal2(reflections.to_f64() / divisor)
+    let setup_ms = decimal2(setup.to_f64() / divisor)
+    let raster_ms = decimal2(raster.to_f64() / divisor)
+    let resolve_ms = decimal2(resolve.to_f64() / divisor)
+    let report = """
+        Basalt 1.0.0   CPU benchmark
+        $source   seed ${a.seed}   ${a.time}   ${a.mode}   ${a.quality}
+        ${e.frame.width}x${e.frame.height}   grid ${e.grid_width}x${e.grid_height}   render workers $workers
+        $WARMUP warmup frames   $FRAMES measured frames
+        $fps FPS   mean $ms ms   median $median ms   p95 $p95 ms   p99 $p99 ms
+        $rate million triangles/s   $triangles rasterized triangles
+        Mean stages   reflection $reflection_ms ms   geometry $setup_ms ms   raster $raster_ms ms   resolve $resolve_ms ms
+        """
+    std.sys.Stdio.write_out("$report\n")?
+}
+
+test "benchmark percentile uses nearest rank and prints decimal milliseconds" {
+    let values = [1u64, 2, 4, 6, 9]
+    assert percentile(values, 50) == 4 && percentile(values, 95) == 9
+    assert decimal2(0.096) == "0.10" && decimal2(123.004) == "123.00"
+}
+
+test "sequence names use zero-based, six-digit indices" {
+    assert frame_path("shots", 0).ends_with("frame-000000.png")
+    assert frame_path("shots", 42).ends_with("frame-000042.png")
+    assert frame_path("shots", 101111).ends_with("frame-101111.png")
+}

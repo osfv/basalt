@@ -1,0 +1,193 @@
+namespace basalt_cli.viewer
+
+priv fn simulate_flight(steps: u64, boost: bool) -> basalt.Camera {
+    let cam = basalt.Camera { position: basalt.Vec3 {} }
+    let nav = Navigation { speed: 10.0 }
+    let input = Input {}
+    key_event(mut input, 'W', true)
+    key_event(mut input, 'D', true)
+    key_event(mut input, 0x10, boost)
+    for _ in 0..steps {
+        navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 1.0 / steps.to_f32())
+    }
+    cam
+}
+
+test "flight distance is independent of frame rate and diagonal keys" {
+    let a = simulate_flight(30, false)
+    let b = simulate_flight(144, false)
+    assert a.position.x > 0.0 && a.position.z < 0.0
+    assert (a.position.length() - 10.0).abs() < 0.0001
+    assert a.position.sub(b.position).length() < 0.0001
+    assert (simulate_flight(60, true).position.length() - 40.0).abs() < 0.001
+}
+
+test "orbit points continuously at the terrain and keeps a positive radius" {
+    let target = basalt.v3(5.0, -2.0, -8.0)
+    let cam = basalt.Camera { position: basalt.Vec3 {} }
+    let nav = Navigation { speed: 10.0 }
+    let input = Input { look_x: 51.0, look_y: -37.0 }
+    toggle_orbit(mut nav, mut cam, target, 100.0)
+    assert nav.rig == .Orbit
+    key_event(mut input, 'D', true)
+    navigate(mut nav, mut cam, mut input, target, 100.0, 0.1)
+    assert cam.forward().dot(target.sub(cam.position).normalize()) > 0.99999
+    assert (cam.position.sub(target).length() - target.length()).abs() < 0.001
+    key_event(mut input, 'W', true)
+    navigate(mut nav, mut cam, mut input, target, 100.0, 2.0)
+    assert nav.radius >= 0.1
+    toggle_orbit(mut nav, mut cam, target, 100.0)
+    assert nav.rig == .Fly
+}
+
+test "wheel supports partial notches and clamps extreme speeds" {
+    let nav = Navigation { speed: 10.0 }
+    wheel(mut nav, 60, 100.0)
+    assert nav.speed > 10.0
+    wheel(mut nav, -60, 100.0)
+    assert (nav.speed - 10.0).abs() < 0.00001
+    wheel(mut nav, -32768, 100.0)
+    assert nav.speed >= 0.05
+    wheel(mut nav, 32767, 100.0)
+    assert nav.speed == 200.0
+}
+
+test "first absolute mouse sample after capture or a device switch never turns" {
+    let input = Input {}
+    let packet = MousePacket { flags: 1, dx: 50000, dy: 30000 }
+    pointer(mut input, packet)
+    assert !controls_camera(input)
+    packet.dy += 100
+    pointer(mut input, packet)
+    assert input.look_y == 2.5
+    packet.header.device = 2
+    packet.dx = 100
+    pointer(mut input, packet)
+    assert input.look_x == 0.0
+    input = Input {}
+    pointer(mut input, packet)
+    assert !controls_camera(input)
+}
+
+test "keyboard look, zoom, ascent, descent and key releases" {
+    let cam = basalt.Camera { position: basalt.Vec3 {} }
+    let nav = navigation(100.0, false)
+    let input = Input {}
+    key_event(mut input, 0x20, true)
+    key_event(mut input, 0x27, true)
+    key_event(mut input, 0x26, true)
+    key_event(mut input, 0xbb, true)
+    navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.1)
+    assert cam.yaw > 0.0 && cam.pitch > 0.0 && cam.fov < 40.0
+    assert cam.position.x == 0.0 && cam.position.y > 0.0 && cam.position.z == 0.0
+    key_event(mut input, 0x20, false)
+    key_event(mut input, 0x11, true)
+    key_event(mut input, 0x27, false)
+    key_event(mut input, 0x26, false)
+    key_event(mut input, 0xbb, false)
+    navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.1)
+    assert cam.position.y.abs() < 0.00001
+    key_event(mut input, 0x11, false)
+    assert !controls_camera(input)
+}
+
+test "mouse displacement converges without depending on the frame interval" {
+    for rate in [30u64, 144u64] {
+        let input = Input {}
+        pointer(mut input, MousePacket { dx: -25, dy: 100 })
+        let cam = basalt.Camera { position: basalt.Vec3 {} }
+        let nav = navigation(100.0, false)
+        for _ in 0..rate {
+            navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 1.0 / rate.to_f32())
+        }
+        assert (cam.yaw + 0.042).abs() < 0.00001
+        assert (cam.pitch + 0.168).abs() < 0.00001
+        assert !controls_camera(input)
+    }
+}
+
+test "stationary frames can sleep but flight, statistics and notifications remain live" {
+    let s = Session { nav: navigation(100.0, false) }
+    assert idle(s)
+    toggle_overlay(mut s.hud, .Stats)
+    assert !idle(s)
+    toggle_overlay(mut s.hud, .Controls)
+    assert idle(s)
+    toggle_overlay(mut s.hud, .Controls)
+    assert s.hud.overlay == .Off
+    notify(mut s.hud, "Saved")
+    assert !idle(s)
+    sample(mut s.hud, 2.1)
+    assert idle(s)
+    key_event(mut s.input, 'W', true)
+    assert !idle(s)
+    s.input = Input {}
+    s.nav = navigation(100.0, true)
+    assert !idle(s)
+}
+
+test "vertical cameras retain heading through movement and orbit at both poles" {
+    for sign in [-1.0f32, 1.0] {
+        let pitch = sign * std.f32.PI * 0.5
+        let cam = basalt.Camera { position: basalt.Vec3 {}, pitch, yaw: 0.72 }
+        let heading = cam.right()
+        let nav = navigation(100.0, false)
+        let input = Input {}
+        key_event(mut input, 'W', true)
+        navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.1)
+        assert cam.pitch == pitch
+        assert cam.position.x == 0.0 && cam.position.z == 0.0
+        let target = cam.position.add(cam.forward().scale(50.0))
+        toggle_orbit(mut nav, mut cam, target, 100.0)
+        assert cam.right().dot(heading) > 0.99999
+    }
+}
+
+test "mouse displacement applies on the first frame after idle" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false) }
+        let scale = Adaptive { enabled: false }
+        let start = engine.camera
+        pointer(mut session.input, MousePacket { dx: 120, dy: 17 })
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 5.0, true)
+        assert engine.camera.yaw > start.yaw && engine.camera.pitch < start.pitch
+        assert engine.camera.position == start.position && !controls_camera(session.input)
+    }
+}
+
+test "mouse turns at steady speed across uneven frame intervals and stops immediately" {
+    let c = basalt.Camera { position: basalt.Vec3 {}, fov: 48.0 }
+    let nav = navigation(12000.0, false)
+    let input = Input {}
+    for _ in 0..10 {
+        for ms in [10i32, 30i32] {
+            let prev = c.yaw
+            pointer(mut input, MousePacket { dx: ms, dy: 0 })
+            let dt = ms.to_f32() * 0.001
+            navigate(mut nav, mut c, mut input, basalt.Vec3 {}, 12000.0, dt)
+            assert ((c.yaw - prev) / dt - 2.016).abs() < 0.0001
+        }
+    }
+    let stop = c
+    navigate(mut nav, mut c, mut input, basalt.Vec3 {}, 12000.0, 0.1)
+    assert c == stop
+}
+
+priv fn turning_flight(rate: u64) -> basalt.Camera {
+    let c = basalt.Camera { position: basalt.Vec3 {}, yaw: 6.0 }
+    let nav = navigation(12000.0, false)
+    let input = Input {}
+    key_event(mut input, 'W', true)
+    key_event(mut input, VK_RIGHT, true)
+    for _ in 0..rate {
+        navigate(mut nav, mut c, mut input, basalt.Vec3 {}, 12000.0, 1.0 / rate.to_f32())
+    }
+    c
+}
+
+test "forward flight follows the same turning arc across yaw wrap at 24 and 144 Hz" {
+    let a = turning_flight(24)
+    let b = turning_flight(144)
+    assert a.position.sub(b.position).length() < 0.2
+}

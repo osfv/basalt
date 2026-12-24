@@ -1,0 +1,91 @@
+namespace basalt
+
+test "a long edge clipped close to its endpoint stays inside the viewport" {
+    let r = Raster.new(1920, 1080)
+    let m = perspective(90.0, 1.7777778, 0.1, 40000.0)
+    let a = ClipVertex { clip: m.apply(v4(0.0, 0.0, -10000.0, 1.0)), color: Vec3 {} }
+    let b = ClipVertex { clip: m.apply(v4(-0.1777, -0.09999, -0.1, 1.0)), color: Vec3 {} }
+    let c = ClipVertex { clip: m.apply(v4(0.1777, -0.09999, -0.09999999, 1.0)), color: Vec3 {} }
+    r.triangle(a, b, c)
+    assert r.faces.len() == 1
+    assert r.faces[0].y1 <= r.height && r.faces[0].x1 <= r.width
+    r.draw(Texture.empty(), false)
+    assert r.samples[1079 * 1920 + 960].depth > 0.0
+}
+
+test "all six clipping planes preserve color and UVs at intersections" {
+    let a = ClipVertex { clip: v4(0.0, 0.0, 0.5, 1.0), color: Vec3 { x: 1.0 }, uv: v2(0.5, 0.0) }
+    let b = ClipVertex { clip: v4(0.25, -0.25, 0.5, 1.0), color: Vec3 { y: 1.0 } }
+    let points = [
+        v4(-2.0, 0.0, 0.5, 1.0), v4(2.0, 0.0, 0.5, 1.0),
+        v4(0.0, -2.0, 0.5, 1.0), v4(0.0, 2.0, 0.5, 1.0),
+        v4(0.0, 0.0, -0.5, 1.0), v4(0.0, 0.0, 1.5, 1.0)
+    ]
+    for p in points {
+        let c = ClipVertex { clip: p, color: Vec3 { z: 1.0 }, uv: v2(0.5, 1.0) }
+        let poly = [a; 9]
+        let n = clip_triangle(a, b, c, outcode(p), mut poly)
+        assert n == 4
+        for i in 0..n { assert outcode(poly[i].clip) == 0 }
+        assert poly[0].color == v3(0.5, 0.0, 0.5)
+        assert poly[0].uv == v2(0.5, 0.5)
+    }
+}
+
+test "a near crossing with a vertex behind the eye remains finite and bounded" {
+    let r = Raster.new(64, 64)
+    let m = perspective(90.0, 1.0, 1.0, 10.0)
+    let a = ClipVertex { clip: m.apply(v4(-1.0, -1.0, -2.0, 1.0)), color: Vec3 { x: 1.0 } }
+    let b = ClipVertex { clip: m.apply(v4(1.0, -1.0, -2.0, 1.0)), color: Vec3 { y: 1.0 } }
+    let c = ClipVertex { clip: m.apply(v4(0.0, 1.6, 0.2, 1.0)), color: Vec3 { z: 1.0 } }
+    r.triangle(a, b, c)
+    r.draw(Texture.empty(), false)
+    assert r.stats.visible == 2
+    let covered: u64 = 0
+    for p in r.samples {
+        assert p.depth >= 0.0 && p.depth <= 1.00001
+        if p.depth > 0.0 { covered += 1 }
+    }
+    assert covered > 500 && covered < 900
+    assert r.samples[32 * 64 + 32].depth > 0.0
+    assert r.samples[0].depth == 0.0
+    r.begin()
+    r.triangle(c, c, c)
+    assert r.stats.visible == 0
+}
+
+test "clip a quad wider than the viewport without cracks in either diagonal direction" {
+    let r = Raster.new(61, 43)
+    let a = corner(-3.0, -2.0, 1.0, Vec3 {})
+    let b = corner(3.0, -2.0, 1.0, Vec3 {})
+    let c = corner(3.0, 2.0, 1.0, Vec3 {})
+    let d = corner(-3.0, 2.0, 1.0, Vec3 {})
+    for alternate in [true, false] {
+        r.begin()
+        if alternate {
+            r.triangle(a, b, d)
+            r.triangle(b, c, d)
+        } else {
+            r.triangle(a, b, c)
+            r.triangle(a, c, d)
+        }
+        r.draw(Texture.empty(), false)
+        for s in r.samples { assert s.depth > 0.0 }
+    }
+}
+
+test "mixed-scale edges crossing the eye stay inside the side and near planes" {
+    // Intersecting the near plane later must preserve prior side clipping.
+    let a = ClipVertex { clip: v4(-0.117955975, -0.3277236, 0.10430958, -1723.7261), color: Vec3 {} }
+    let b = ClipVertex { clip: v4(-17.739067, -8.241525e-5, 0.09994806, 20.875), color: Vec3 {} }
+    let c = ClipVertex { clip: v4(6676.175, -0.22009397, -0.11353255, 85412.91), color: Vec3 {} }
+    let poly = [a; 9]
+    let mask = outcode(a.clip) | outcode(b.clip) | outcode(c.clip)
+    let n = clip_triangle(a, b, c, mask, mut poly)
+    assert n >= 3 && n <= 9
+    for i in 0..n {
+        let p = poly[i].clip
+        assert p.x.abs().max(p.y.abs()) <= p.w * 1.00001
+        assert p.z >= 0.0 && p.z <= p.w
+    }
+}

@@ -1,0 +1,52 @@
+namespace basalt
+
+/// Linear RGB texels with repeat addressing. UVs refer to texel centres at (i+0.5)/size.
+pub struct Texture {
+    pub width: u64
+    pub height: u64
+    pub texels: Vec<Vec3>
+}
+
+pub fn Texture.empty() -> Texture { Texture { width: 0, height: 0, texels: [] } }
+
+@inline(always)
+pub fn Texture.sample(t: Texture, uv: Vec2) -> Vec3 {
+    if t.width == 0 || t.height == 0 || t.width > 0x7fff_ffff || t.height > 0x7fff_ffff
+        || t.width * t.height != t.texels.len() || !uv.x.is_finite() || !uv.y.is_finite()
+    {
+        return v3(1.0, 1.0, 1.0)
+    }
+    // Most footprints lie entirely inside the texture, so both axes
+    // use adjacent texels and truncate to the containing cell.
+    let x = uv.x * t.width.to_f32() - 0.5
+    let y = uv.y * t.height.to_f32() - 0.5
+    if x >= 0.0 && y >= 0.0 && x < (t.width - 1).to_f32() && y < (t.height - 1).to_f32() {
+        let i = x.to_i32()
+        let j = y.to_i32()
+        let dx = x - i.to_f32()
+        let row = j.to_u64() * t.width + i.to_u64()
+        let next = row + t.width
+        let a = t.texels[row].lerp(t.texels[row + 1], dx)
+        let b = t.texels[next].lerp(t.texels[next + 1], dx)
+        return a.lerp(b, y - j.to_f32())
+    }
+    sample_edge(t, uv)
+}
+
+priv fn sample_edge(t: Texture, uv: Vec2) -> Vec3 {
+    let s = if uv.x >= 0.0 && uv.x < 1.0 { uv.x } else { uv.x - uv.x.floor() }
+    let h = if uv.y >= 0.0 && uv.y < 1.0 { uv.y } else { uv.y - uv.y.floor() }
+    let u = s * t.width.to_f32() - 0.5
+    let v = h * t.height.to_f32() - 0.5
+    let ix = u.floor()
+    let iy = v.floor()
+    let x = if ix < 0.0 { t.width - 1 } else { ix.to_u64() }
+    let y = if iy < 0.0 { t.height - 1 } else { iy.to_u64() }
+    let x1 = if x + 1 == t.width { 0u64 } else { x + 1 }
+    let y1 = if y + 1 == t.height { 0u64 } else { y + 1 }
+    let row = y * t.width
+    let next = y1 * t.width
+    let top = t.texels[row + x].lerp(t.texels[row + x1], u - ix)
+    let bottom = t.texels[next + x].lerp(t.texels[next + x1], u - ix)
+    top.lerp(bottom, v - iy)
+}

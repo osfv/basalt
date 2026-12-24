@@ -1,0 +1,204 @@
+namespace basalt
+
+@inline @overflow(wrap)
+priv fn lattice(x: u32, y: u32, mask: u32, seed: u32) -> f32 {
+    let n = (x & mask) * 0x9e3779b9 + (y & mask) * 0x85ebca6b + seed
+    n = (n ^ (n >> 15)) * 0x7feb352d
+    n = (n ^ (n >> 16)) * 0x846ca68b
+    (n >> 8).to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+priv fn periodic(x: f32, y: f32, period: u32, seed: u32) -> f32 {
+    let u = x * period.to_f32()
+    let v = y * period.to_f32()
+    let i = u.to_u32()
+    let j = v.to_u32()
+    let dx = ramp(0.0, 1.0, u - i.to_f32())
+    let dy = ramp(0.0, 1.0, v - j.to_f32())
+    let m = period - 1
+    let a = lattice(i, j, m, seed).lerp(lattice(i + 1, j, m, seed), dx)
+    let b = lattice(i, j + 1, m, seed).lerp(lattice(i + 1, j + 1, m, seed), dx)
+    a.lerp(b, dy)
+}
+
+priv const PATTERN_SIDE: u64 = 512
+
+// Keep the three fields in separate arrays. Each shader needs only one
+// channel per lookup, and masking wraps both neighbours across the seam.
+priv struct Patterns {
+    priv clouds: Vec<f32>
+    priv stone: Vec<f32>
+    priv wind: Vec<f32>
+    priv rock: Vec<f32>
+}
+
+@inline(always) @overflow(wrap)
+priv fn field(values: [f32], u: f32, v: f32) -> f32 {
+    let mask = PATTERN_SIDE - 1
+    let x = u * PATTERN_SIDE.to_f32() - 0.5
+    let y = v * PATTERN_SIDE.to_f32() - 0.5
+    let i = x.floor()
+    let j = y.floor()
+    let x0 = i.to_i64().to_u64() & mask
+    let y0 = j.to_i64().to_u64() & mask
+    let x1 = (x0 + 1) & mask
+    let a = y0 * PATTERN_SIDE
+    let b = ((y0 + 1) & mask) * PATTERN_SIDE
+    let dx = x - i
+    let top = mix(values[a + x0], values[a + x1], dx)
+    let bottom = mix(values[b + x0], values[b + x1], dx)
+    mix(top, bottom, y - j)
+}
+
+/// Cache stationary, seamless fields for the cloud layer, rock grain and wind ripples.
+/// Projecting them in world space keeps the patterns anchored when the camera moves.
+priv fn patterns(seed: u64) -> Patterns needs { std.tasks.Tasks } {
+    let side = PATTERN_SIDE
+    let key = (seed ^ (seed >> 32)).to_u32()
+    let pixels = Vec.filled<Vec3>(side * side, Vec3 {})
+    let cells = pixels.slice_mut(0, side * side)
+    std.tasks.par_for_chunks_mut(mut cells, side) { j, mut row =>
+        let y = j.to_f32() / side.to_f32()
+        for i in 0..row.len() {
+            let x = i.to_f32() / side.to_f32()
+            let a = periodic(x, y, 4, key)
+            let b = periodic(x, y, 8, key ^ 12)
+            let c = periodic(x, y, 16, key ^ 34)
+            let d = periodic(x, y, 32, key ^ 56)
+            let e = periodic(x, y, 64, key ^ 78)
+            let f = periodic(x, y, 128, key ^ 90)
+            let g = periodic(x, y, 256, key ^ 121)
+            let clouds = a * 0.48 + b * 0.28 + c * 0.17 + d * 0.11 + e * 0.07 + f * 0.045 + g * 0.03
+            let grit = lattice(i.to_u32(), j.to_u32(), 511, key ^ 6789)
+            let stone = c * 0.08 + d * 0.16 + e * 0.30 + f * 0.39 + g * 0.52 + grit * 0.49
+            let wind = b * 0.19 + d * 0.25 + e * 0.46 + f * 0.23 + g * 0.15
+            row[i] = v3(clouds, stone, wind)
+        }
+    }
+    let clouds = Vec.with_capacity<f32>(pixels.len())
+    let stone = Vec.with_capacity<f32>(pixels.len())
+    let wind = Vec.with_capacity<f32>(pixels.len())
+    for p in pixels {
+        clouds.push(p.x)
+        stone.push(p.y)
+        wind.push(p.z)
+    }
+    let rock = rock_volume(key, wind)
+    Patterns { clouds, stone, wind, rock }
+}
+
+priv struct View {
+    priv eye: Vec3
+    priv forward: Vec3
+    priv right: Vec3
+    priv up: Vec3
+    priv light: Light
+    priv inv_size: f32
+    priv pixel_scale: f32
+    priv sea: f32
+    priv water: bool
+    priv floor_y: f32
+    priv inv_height: f32
+    priv exposure: f32
+    priv mode: Mode
+}
+
+@inline
+priv fn fourth(x: f32) -> f32 {
+    let xx = x * x
+    xx * xx
+}
+
+@inline(always)
+priv fn sky(light: Light, dir: Vec3, maps: Patterns) -> Vec3 {
+    let h = dir.y.max(0.0)
+    let alignment = saturate(dir.dot(light.sun))
+    let sunset = fourth(alignment)
+    let horizon = light.horizon.lerp(light.direct, 0.16 * sunset)
+    let clear = light.zenith.lerp(horizon, 1.0 / (1.0 + 130.0 * h * h))
+    let glow = light.direct.scale(0.033 * sunset + 0.16 * fourth(sunset) + 0.41 * fourth(fourth(sunset)))
+    let disk = ramp(0.999916, 0.999949, alignment)
+    let color = clear.add(glow).add(light.direct.scale(5.5 * disk))
+    if h <= 0.004 { return color.lerp(light.ambient.scale(0.32), ramp(0.0, 0.74, -dir.y)) }
+    let distance = 0.213 / (h + 0.11)
+    let uv = v2(dir.x * distance + dir.z * 0.12 + 0.186, dir.z * distance + 0.017)
+    let cloud = field(maps.clouds, uv.x, uv.y)
+    let detail = field(maps.clouds, uv.x * 2.8 + 0.7, uv.y * 3.9 - 0.2)
+    let density = ramp(0.035, 0.43, cloud + 0.26 * detail) * ramp(0.012, 0.17, h)
+    let lit = light.ambient.scale(1.30).add(light.direct.scale(0.24 + 0.16 * sunset))
+    let vapor = lit.scale(1.14 - 0.77 * cloud + 0.28 * detail)
+    color.lerp(vapor, 0.65 * density)
+}
+
+@inline(always)
+priv fn scatter(v: View, color: Vec3, dir: Vec3, distance: f32, y: f32) -> Vec3 {
+    let h = (y - v.floor_y) * v.inv_height
+    let range = distance * v.inv_size
+    let altitude = saturate(h) * (1.0 - 0.60 * ramp(0.65, 1.8, range))
+    let t = range * (0.25 + 0.98 * range) * v.light.haze * (1.0 - 0.72 * altitude)
+    let fog = 1.0 - 1.0 / (1.0 + t + 0.52 * t * t)
+    let alignment = fourth(saturate(dir.dot(v.light.sun)))
+    let haze = v.light.ambient.scale(1.45).lerp(v.light.horizon, 0.10 + 0.67 * alignment)
+    if range * v.light.haze <= 1.2 { return color.lerp(haze, fog) }
+    let horizon = v.light.horizon.lerp(v.light.direct, 0.16 * alignment)
+        .add(v.light.direct.scale(0.033 * alignment + 0.16 * fourth(alignment) + 0.41 * fourth(fourth(alignment))))
+    haze = haze.lerp(horizon, ramp(1.2, 4.5, range * v.light.haze))
+    color.lerp(haze, fog)
+}
+
+@inline(always)
+priv fn shade(scene: Scene, mirror: Reflection, v: View, ray: Vec3, s: Sample, maps: Patterns) -> Vec3 {
+    if v.mode == .Wireframe { return if s.depth == 0.0 { v3(0.025, 0.035, 0.048) } else { s.color } }
+    if v.mode == .Normals {
+        if s.depth == 0.0 { return Vec3 {} }
+        return s.color.normalize().scale(0.5).add(v3(0.5, 0.5, 0.5))
+    }
+    let t = if s.depth == 0.0 { std.f32.INFINITY } else { 1.0 / s.depth }
+    if v.mode == .Depth {
+        let gray = 1.0 / (1.0 + 2.3 * t * v.inv_size)
+        return v3(gray, gray, gray)
+    }
+    if v.mode == .Elevation {
+        if s.depth == 0.0 { return Vec3 {} }
+        let h = saturate((v.eye.y + t * ray.y - v.floor_y) * v.inv_height)
+        return v3(0.05, 0.142, 0.19).lerp(v3(0.88, 0.81, 0.58), h).lerp(v3(1.0, 1.0, 1.0), h * h)
+    }
+    let len = ray.length()
+    let dir = ray.scale(1.0 / len)
+    if v.water && v.eye.y <= v.sea {
+        return underwater(scene, mirror, v, dir, s.color, t * len, maps)
+    }
+    if v.water && ray.y < -1e-6 {
+        let tw = (v.sea - v.eye.y) / ray.y
+        if tw < t {
+            let surface = v.eye.add(ray.scale(tw))
+            let depth = (tw - t) * ray.y
+            let color = lake(scene, mirror, v, dir, surface, depth, maps)
+            return scatter(v, color, dir, tw * len, v.sea)
+        }
+    }
+    if s.depth == 0.0 { return sky(v.light, dir, maps) }
+    let p = v.eye.add(ray.scale(t))
+    let u = (p.x + 0.36 * p.y) * v.inv_size
+    let z = (p.z - 0.81 * p.y) * v.inv_size
+    // Fade detail beyond its sampling limit. Use a second projection so
+    // cliffs nearly parallel to one texture plane still show fractures.
+    let width = t * v.pixel_scale
+    let grain = field(maps.stone, u * 8.3, z * 8.3) * (1.0 - ramp(0.00017, 0.00095, width))
+    let strata = (p.y + 0.23 * p.x + 0.16 * p.z) * v.inv_size
+    let mottling = field(maps.stone, u * 1.76 + z * 1.4, strata * 4.7 + 0.06 * z)
+        * (1.0 - ramp(0.0006, 0.0024, width))
+    let grit = if width < 0.00018 {
+        field(maps.stone, u * 26.0 + z * 9.0, strata * 36.0) * (1.0 - ramp(0.00004, 0.00018, width))
+    } else { 0.0 }
+    let contrast = 1.0 - 0.66 * ramp(0.07, 0.26, s.color.z)
+    let variation = contrast * (0.44 * grain + 0.32 * mottling + 0.36 * grit)
+    let range = t * len * v.inv_size
+    if range < 0.075 && width < 0.00012 {
+        let weight = (1.0 - ramp(0.018, 0.075, range)) * (1.0 - ramp(0.000055, 0.00012, width))
+        let detail = rock_detail(maps.rock, p.scale(v.inv_size), width)
+        variation = mix(variation, 0.15 * variation + (0.43 + 0.72 * contrast) * detail, weight)
+    }
+    let color = s.color.scale((1.0 + variation).max(0.14))
+    scatter(v, color, dir, t * len, p.y)
+}

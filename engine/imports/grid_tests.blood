@@ -1,0 +1,17 @@
+namespace basalt.imports
+
+test "RAW uses little-endian pairs and preserves the low byte" {
+    let bytes: Vec<u8> = [0, 0, 0, 128, 1, 128, 255, 255]
+    let grid = raw_samples(bytes, 2, 2)?
+    assert grid.values[0] == 0.0 && grid.values[1] == 32768.0
+    assert grid.values[2] == 32769.0 && grid.values[3] == 65535.0
+}
+
+test "RAW refuses missing, truncated, oversized and overflowing dimensions" {
+    let bytes: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0]
+    assert (try raw_samples(bytes, 0, 0)).is_err()
+    assert (try raw_samples(bytes[0..7], 2, 2)).is_err()
+    assert (try raw_samples(bytes, 1, 4)).is_err()
+    assert (try raw_samples(bytes, 8192, 8192)).is_err()
+    assert (try raw_samples(bytes, std.u64.MAX, std.u64.MAX)).is_err()
+}

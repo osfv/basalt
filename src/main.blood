@@ -1,0 +1,53 @@
+namespace basalt_cli
+
+priv fn execute(a: Args)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, viewer.Desktop }
+    fails { basalt.Error, std.sys.IoError }
+{
+    check_args(a)?
+    let options = read_settings(a)?
+    let (width, height) = resolution(a, options.quality)?
+    if a.output is .Some(path) { check_destination(path)? }
+    let scene = build_scene(a, options)?
+    camera_options(mut scene, a)?
+    if a.output is .Some(path) {
+        let folder = std.path.parent_in(std.path.host_flavor(), path) catch {
+            NotFound {} => fail invalid_arg("Invalid output path '$path'."),
+        }
+        ensure_folder(folder)?
+    }
+    let e = basalt.engine(move scene, options, width, height)
+    if a.benchmark { benchmark(mut e, a)? }
+    else if a.frames is .Some(dir) { sequence(mut e, dir, a.duration ?? 15.0, a.fps ?? 30)? }
+    else if a.output is .Some(path) {
+        basalt.render(mut e)
+        basalt.capture(e, path)?
+        std.sys.Stdio.write_out("Saved ${width}x$height  $path\n")?
+    } else if a.headless {
+        basalt.render(mut e)
+        std.sys.Stdio.write_out("Rendered ${width}x$height   ${e.stats.visible} visible triangles\n")?
+    } else {
+        viewer.run(mut e, viewer.Options {
+            cinematic: a.cinematic, duration: a.duration ?? 15.0, adaptive: a.adaptive
+        })?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, viewer.Desktop } {
+        let args = cli.parse<Args>(std.os.args()) catch { usage => return cli.report(move usage) }
+        try {
+            execute(args)?
+            0
+        } catch {
+            basalt.Error { message } => {
+                std.sys.Stdio.eprintln("Basalt  $message")
+                1
+            },
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("Basalt  I/O error $kind at '$path'.")
+                1
+            },
+        }
+    }
+}

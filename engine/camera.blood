@@ -1,0 +1,33 @@
+namespace basalt
+
+/// Angles are in radians except vertical FOV. Zero yaw looks down -Z.
+pub fn Camera.forward(c: Camera) -> Vec3 {
+    // At exactly 90 degrees the f32 cosine is slightly negative. It would
+    // reverse the heading on a round trip through a vertical look-at point.
+    if c.pitch.abs() == std.f32.HALF_PI { return Vec3 { y: c.pitch.sin() } }
+    let cp = c.pitch.cos()
+    v3(c.yaw.sin() * cp, c.pitch.sin(), -c.yaw.cos() * cp)
+}
+
+pub fn Camera.right(c: Camera) -> Vec3 { v3(c.yaw.cos(), 0.0, c.yaw.sin()) }
+
+pub fn Camera.aim(eye: Vec3, target: Vec3, fov: f32) -> Camera {
+    let d = target.sub(eye).normalize()
+    if (d == Vec3 {}) { return Camera { position: eye, fov } }
+    let horizontal = (d.x * d.x + d.z * d.z).sqrt()
+    let yaw = if horizontal == 0.0 { 0.0 } else { d.x.atan2(-d.z) }
+    Camera { position: eye, yaw, pitch: d.y.atan2(horizontal), fov }
+}
+
+pub fn Camera.view_matrix(c: Camera) -> Mat4 {
+    // Yaw defines the horizontal axis even at a pole, where forward × up vanishes.
+    let right = c.right()
+    let back = c.forward().scale(-1.0)
+    let top = back.cross(right)
+    Mat4 {
+        a: right.extend(-right.dot(c.position))
+        b: top.extend(-top.dot(c.position))
+        c: back.extend(-back.dot(c.position))
+        d: Vec4 { w: 1.0 }
+    }
+}

@@ -1,0 +1,61 @@
+namespace basalt
+
+/// Validate once at the asset boundary so draw calls can reuse the same indexed mesh.
+pub fn Mesh.validate(m: Mesh) -> Aabb fails { Error } {
+    if m.vertices.is_empty() || m.indices.is_empty() || m.indices.len() % 3 != 0 {
+        fail Error { message: "An indexed mesh needs vertices and complete triangles." }
+    }
+    let bounds = Aabb.point(m.vertices[0].position)
+    for v in m.vertices {
+        if !v.position.finite() || !v.normal.finite() || !v.color.finite() || !v.uv.x.is_finite() || !v.uv.y.is_finite() {
+            fail Error { message: "Mesh contains a nonfinite vertex attribute." }
+        }
+        bounds.grow(v.position)
+    }
+    for i in m.indices {
+        if i >= m.vertices.len() { fail Error { message: "Mesh index $i is outside the vertex array." } }
+    }
+    bounds
+}
+
+/// Bake a model-to-world transform into a static mesh, preserving non-uniformly scaled normals.
+pub fn Mesh.transformed(m: Mesh, model: Mat4) -> Mesh fails { Error } {
+    let .Some(n) = model.linear().normal_matrix() else {
+        fail Error { message: "A singular transform has no normal matrix." }
+    }
+    let result = Mesh { vertices: Vec.with_capacity<Vertex>(m.vertices.len()), indices: m.indices.clone() }
+    for v in m.vertices {
+        let p = model.apply(v.position.extend(1.0))
+        if !p.finite() || p.w != 1.0 { fail Error { message: "Model transform must be affine and finite." } }
+        result.vertices.push(Vertex { position: p.xyz(), normal: n.apply(v.normal).normalize(), ..v })
+    }
+    result
+}
+
+@inline
+priv fn transform_vertex(mut r: Raster, v: Vertex, matrix: Mat4, mode: Mode) {
+    let color = if mode == .Normals { v.normal } else { v.color }
+    let clip = matrix.apply(v.position.extend(1.0))
+    let point = stage(mut r, ClipVertex { clip, color, uv: v.uv })
+    r.cache.push(point)
+}
+
+@inline
+priv fn indexed_face(mut r: Raster, i: u64, j: u64, k: u64) {
+    let a = r.cache[i]
+    let b = r.cache[j]
+    let c = r.cache[k]
+    submit(mut r, a, b, c)
+}
+
+/// Draw a validated mesh with an object-to-clip matrix, caching each transformed vertex once.
+pub fn Raster.mesh(mut r: Raster, m: Mesh, matrix: Mat4, mode: Mode) {
+    r.cache.clear()
+    r.cache.reserve(m.vertices.len())
+    for v in m.vertices { transform_vertex(mut r, v, matrix, mode) }
+    let i: u64 = 0
+    while i < m.indices.len() {
+        indexed_face(mut r, m.indices[i].to_u64(), m.indices[i + 1].to_u64(), m.indices[i + 2].to_u64())
+        i += 3
+    }
+}

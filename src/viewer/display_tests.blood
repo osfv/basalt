@@ -1,0 +1,82 @@
+namespace basalt_cli.viewer
+
+@target(os: "windows")
+priv extern service DisplayProbe {
+    fn process() -> std.ffi.Ptr<u8> = "GetCurrentProcess"
+    fn resources(process: std.ffi.Ptr<u8>, kind: u32) -> u32 = "GetGuiResources"
+    fn read(dc: u64, x: i32, y: i32) -> u32 = "GetPixel"
+}
+
+@target(os: "windows")
+test "the Windows DIB is top down, scales and preserves all RGB channels" {
+    provide { Win, Gdi, DisplayProbe } {
+        assert std.mem.size_of<BitmapInfo>() == 44
+        let reference = Gdi.get_dc(0)
+        assert reference != 0
+        defer { let _ = Gdi.release_dc(0, reference) }
+        let display = Display {}
+        defer close_display(move display)
+        let frame = basalt.Frame {
+            width: 2, height: 2
+            pixels: [0xff0000, 0x00ff00, 0x0000ff, 0x123456]
+        }
+        for width in 2..6 {
+            let w = width.to_i32()
+            prepare(mut display, reference, w, w, 14)?
+            draw_frame(display.dc, frame, w, w)?
+            // GetPixel returns COLORREF, which stores red in the low byte.
+            assert DisplayProbe.read(display.dc, 0, 0) == 0x0000ff
+            assert DisplayProbe.read(display.dc, w - 1, 0) == 0x00ff00
+            assert DisplayProbe.read(display.dc, 0, w - 1) == 0xff0000
+            assert DisplayProbe.read(display.dc, w - 1, w - 1) == 0x563412
+        }
+        let broken = basalt.Frame { width: 2, height: 2, pixels: [0] }
+        assert (try draw_frame(display.dc, broken, 2, 2)).is_err()
+    }
+}
+@target(os: "windows")
+test "repeated resize and overlay teardown release GDI objects" {
+    provide { Win, Gdi, DisplayProbe } {
+        let reference = Gdi.get_dc(0)
+        assert reference != 0
+        defer { let _ = Gdi.release_dc(0, reference) }
+        let process = DisplayProbe.process()
+        let display = Display {}
+        defer close_display(move display)
+        prepare(mut display, reference, 160, 90, 12)?
+        clear_display(mut display)
+        let before = DisplayProbe.resources(process, 0)
+        for i in 0..32 {
+            prepare(mut display, reference, 160 + i.to_i32(), 90, 14)?
+        }
+        assert DisplayProbe.resources(process, 0) > before
+        clear_display(mut display)
+        assert DisplayProbe.resources(process, 0) == before
+    }
+}
+
+@target(os: "windows")
+test "successive unobstructed frames replace both ends of the same offscreen bitmap" {
+    provide { std.tasks.PoolTasks, Win, Gdi, DisplayProbe } {
+        let engine = test_engine()?
+        let window = open(640, 360)?
+        defer close(move window)
+        let client = Rect {}
+        assert Win.client_rect(window.handle, mut client) != 0
+        let display = Display {}
+        defer close_display(move display)
+        let nav = navigation(engine.extent, false)
+        let first = 0u64
+        for color in [0x00ff00u32, 0xffffff, 0] {
+            for word in mut engine.frame.pixels { word = color }
+            present(window.handle, mut display, engine, client, Hud {}, nav)?
+            assert display.dc != 0 && display.bitmap != 0
+            if first == 0 { first = display.bitmap }
+            assert display.bitmap == first
+            for y in [0i32, client.bottom - 1] {
+                assert DisplayProbe.read(display.dc, 0, y) == color
+                assert DisplayProbe.read(display.dc, client.right - 1, y) == color
+            }
+        }
+    }
+}

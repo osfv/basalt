@@ -1,0 +1,84 @@
+namespace basalt_cli.viewer
+
+// Only mark captures started in the client area. Win32 takes its own
+// capture when dragging the frame or opening the system menu.
+priv fn mouse_active(handle: u64) -> bool needs { Win } {
+    Win.get_long(handle, USER_DATA) == 1
+}
+
+priv fn release_mouse(handle: u64) needs { Win } {
+    if !mouse_active(handle) { return }
+    let _ = Win.set_long(handle, USER_DATA, 0)
+    let _ = Win.clip(.None)
+    if Win.captured() == handle { let _ = Win.release() }
+    let _ = Win.cursor(Win.load_cursor(0, ARROW))
+}
+
+priv fn grab_mouse(handle: u64) needs { Win } fails { basalt.Error } {
+    if Win.focus() != handle || mouse_active(handle) { return }
+    let client = Rect {}
+    if Win.client_rect(handle, mut client) == 0 { fail failed("GetClientRect") }
+    if client.right <= 0 || client.bottom <= 0 { return }
+    let origin = Point {}
+    if Win.screen_point(handle, mut origin) == 0 { fail failed("ClientToScreen") }
+    let bounds = Rect {
+        left: origin.x, top: origin.y
+        right: origin.x + client.right, bottom: origin.y + client.bottom
+    }
+    let _ = Win.capture(handle)
+    if Win.captured() != handle { fail failed("SetCapture") }
+    let _ = Win.set_long(handle, USER_DATA, 1)
+    if !mouse_active(handle) {
+        let _ = Win.release()
+        fail failed("SetWindowLongPtrA")
+    }
+    errdefer release_mouse(handle)
+    if Win.clip(.Some(bounds)) == 0 { fail failed("ClipCursor") }
+    let _ = Win.cursor(0)
+}
+
+priv fn screen_info(handle: u64) -> MonitorInfo needs { Win } fails { basalt.Error } {
+    let info = MonitorInfo { size: std.mem.size_of<MonitorInfo>().to_u32() }
+    let monitor = Win.monitor(handle, if handle == 0 { 1 } else { 2 })
+    if Win.monitor_info(monitor, mut info) == 0 { fail failed("GetMonitorInfoA") }
+    info
+}
+
+priv fn fit(width: u64, height: u64, limit_w: u64, limit_h: u64) -> (u64, u64) {
+    if width <= limit_w && height <= limit_h { return (width, height) }
+    if width * limit_h >= height * limit_w {
+        (limit_w, std.num.max((height * limit_w + width / 2) / width, 1))
+    } else {
+        (std.num.max((width * limit_h + height / 2) / height, 1), limit_h)
+    }
+}
+
+@derive(Copy)
+priv struct Windowed {
+    style: i64
+    placement: Placement
+}
+
+priv fn fullscreen(handle: u64, mut saved: Option<Windowed>) needs { Win } fails { basalt.Error } {
+    let captured = mouse_active(handle)
+    release_mouse(handle)
+    // SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE
+    let flags: u32 = 0x0234
+    if saved is .Some(original) {
+        if Win.set_long(handle, STYLE, original.style) == 0 { fail failed("SetWindowLongPtrA") }
+        if Win.set_placement(handle, original.placement) == 0 { fail failed("SetWindowPlacement") }
+        if Win.set_pos(handle, 0, 0, 0, 0, 0, flags | 3) == 0 { fail failed("SetWindowPos") }
+        saved = .None
+    } else {
+        let placement = Placement { size: std.mem.size_of<Placement>().to_u32() }
+        if Win.get_placement(handle, mut placement) == 0 { fail failed("GetWindowPlacement") }
+        let bounds = screen_info(handle)?.monitor
+        let style = Win.get_long(handle, STYLE)
+        let borderless = (style & ~OVERLAPPED.to_i64()) | 0x80000000
+        if Win.set_long(handle, STYLE, borderless) == 0 { fail failed("SetWindowLongPtrA") }
+        if Win.set_pos(handle, 0, bounds.left, bounds.top, bounds.right - bounds.left,
+            bounds.bottom - bounds.top, flags) == 0 { fail failed("SetWindowPos") }
+        saved = .Some(Windowed { style, placement })
+    }
+    if captured { grab_mouse(handle)? }
+}

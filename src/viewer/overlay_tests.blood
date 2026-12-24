@@ -1,0 +1,35 @@
+namespace basalt_cli.viewer
+
+test "overlay values round once and omit negative zero" {
+    assert decimal(10.98) == "11.0"
+    assert decimal(-34.21) == "-34.2"
+    assert decimal(-0.02) == "0.0"
+}
+
+test "controls stack on tall clients and leave space for notices" {
+    let hud = Hud { overlay: .Controls }
+    let wide = layout(hud, 1280, 720, 144)
+    assert !wide.stacked && wide.scale == 1.5
+    let tall = layout(hud, 340, 580, 120)
+    assert tall.stacked && tall.scale == 1.0
+    notify(mut hud, "Saved")
+    let small = layout(hud, 440, 265, 96)
+    assert px(296, small.scale) < 265 - px(56, small.scale)
+    toggle_overlay(mut hud, .Stats)
+    notify(mut hud, "Saved")
+    let stats = layout(hud, 640, 360, 96)
+    assert px(356, stats.scale) < 360 - px(56, stats.scale)
+}
+test "the statistics interval averages frame times and resets when the render size changes" {
+    let hud = Hud { overlay: .Stats }
+    sample(mut hud, 0.016)
+    assert (hud.ms - 16.0).abs() < 0.001
+    sample(mut hud, 0.10)
+    sample(mut hud, 0.18)
+    assert (hud.ms - 140.0).abs() < 0.001
+    if hud.memory is .Some(bytes) { assert bytes > 0 }
+    reset_meter(mut hud)
+    assert hud.frames == 0 && hud.ms == 0.0 && hud.memory.is_none()
+    sample(mut hud, 0.02)
+    assert (hud.ms - 20.0).abs() < 0.001
+}

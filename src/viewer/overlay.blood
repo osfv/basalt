@@ -1,0 +1,198 @@
+namespace basalt_cli.viewer
+
+// COLORREF is 0x00BBGGRR, unlike the renderer's 0x00RRGGBB.
+priv const INK: u32 = 0x00edecea
+priv const MUTED: u32 = 0x00b9b5b0
+priv const ACTIVE: u32 = 0x00c5cc9d
+priv const BORDER: u32 = 0x004b4946
+priv const PAPER: u32 = 0x00201e1b
+
+priv struct Hud {
+    overlay: Overlay = .Off
+    notice: str = ""
+    remaining: f32 = 0.0
+    elapsed: f32 = 0.0
+    frames: u64 = 0
+    ms: f32 = 0.0
+    memory: Option<u64> = .None
+}
+
+priv fn notify(mut hud: Hud, move text: str) {
+    hud.notice = move text
+    hud.remaining = 2.0
+}
+
+priv fn reset_meter(mut hud: Hud) {
+    hud.elapsed = 0.0
+    hud.frames = 0
+    hud.ms = 0.0
+    hud.memory = .None
+}
+
+priv fn sample(mut hud: Hud, elapsed: f32) {
+    hud.remaining = (hud.remaining - elapsed).max(0.0)
+    if hud.overlay != .Stats { return }
+    hud.elapsed += elapsed
+    hud.frames += 1
+    if hud.elapsed >= 0.25 || hud.ms == 0.0 {
+        hud.ms = hud.elapsed * 1000.0 / hud.frames.to_f32()
+        hud.frames = 0
+        hud.elapsed = 0.0
+        hud.memory = std.perf.rss_bytes()
+    }
+}
+
+priv fn decimal(value: f32) -> str {
+    let n = (value.abs() * 10.0).round().to_u64()
+    let sign = if value < 0.0 && n > 0 { "-" } else { "" }
+    "$sign${n / 10}.${n % 10}"
+}
+
+priv fn mode_name(mode: basalt.Mode) -> str {
+    match mode {
+        .Shaded => "Shaded"
+        .Wireframe => "Wireframe"
+        .Normals => "Normals"
+        .Depth => "Depth"
+        .Elevation => "Elevation"
+    }
+}
+
+priv fn rig_name(rig: Rig) -> str {
+    match rig {
+        .Fly => "Free flight"
+        .Orbit => "Orbit"
+        .Cinematic => "Cinematic"
+    }
+}
+
+@derive(Copy)
+priv struct Layout {
+    scale: f32
+    stacked: bool = false
+}
+
+priv fn layout(hud: Hud, width: i32, height: i32, dpi: u32) -> Layout {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let scale = (dpi.to_f32() / 96.0).max(1.0)
+    let extra: f32 = if hud.remaining > 0.0 { 44.0 } else { 0.0 }
+    match hud.overlay {
+        .Controls => {
+            let wide = scale.min(w / 568.0).min(h / (312.0 + extra))
+            let narrow: f32 = if hud.remaining > 0.0 { 340.0 } else { 306.0 }
+            let tall = scale.min(w / narrow).min(h / (580.0 + extra))
+            Layout { scale: tall.max(wide), stacked: tall > wide }
+        }
+        .Stats => Layout { scale: scale.min(w / 346.0).min(h / (372.0 + extra)) }
+        .Off => Layout { scale: scale.min(w / 340.0).min(h / 70.0) }
+    }
+}
+
+priv fn px(value: i32, scale: f32) -> i32 { (value.to_f32() * scale).round().to_i32() }
+
+@derive(Copy)
+priv struct Panel {
+    dc: u64
+    scale: f32
+    x: i32
+    y: i32
+}
+
+priv fn fill(dc: u64, rect: Rect, color: u32) needs { Win, Gdi } fails { basalt.Error } {
+    let _ = Gdi.brush_color(dc, color)
+    if Gdi.fill(dc, rect, Gdi.stock(18)) == 0 { fail failed("FillRect") }
+}
+
+priv fn panel(dc: u64, scale: f32, top: i32, width: i32, height: i32) -> Panel
+    needs { Win, Gdi } fails { basalt.Error } {
+    let x = px(16, scale)
+    let rect = Rect { left: x, top, right: x + px(width, scale), bottom: top + px(height, scale) }
+    fill(dc, rect, BORDER)?
+    rect.left += 1
+    rect.top += 1
+    rect.right -= 1
+    rect.bottom -= 1
+    fill(dc, rect, PAPER)?
+    Panel { dc, x, y: top, scale }
+}
+
+priv fn put(p: Panel, x: i32, y: i32, value: str, color: u32)
+    needs { Win, Gdi } fails { basalt.Error } {
+    let _ = Gdi.text_color(p.dc, color)
+    if Gdi.text(p.dc, p.x + px(x, p.scale), p.y + px(y, p.scale), value, value.len().to_i32()) == 0 {
+        fail failed("TextOutA")
+    }
+}
+
+priv fn field(p: Panel, y: i32, label: str, value: str)
+    needs { Win, Gdi } fails { basalt.Error } {
+    put(p, 16, y, label, MUTED)?
+    put(p, 134, y, value, INK)?
+}
+
+priv fn statistics(dc: u64, scale: f32, hud: Hud, nav: Navigation, engine: basalt.Engine)
+    needs { Win, Gdi } fails { basalt.Error } {
+    let p = panel(dc, scale, px(16, scale), 314, 340)?
+    put(p, 16, 12, "Performance", INK)?
+    put(p, 134, 12, mode_name(engine.mode), ACTIVE)?
+    let timing = if hud.ms > 0.0 { "${decimal(1000.0 / hud.ms)} fps     ${decimal(hud.ms)} ms" } else { "Measuring" }
+    field(p, 44, "Frame", timing)?
+    field(p, 65, "Resolution", "${engine.frame.width} x ${engine.frame.height}")?
+    field(p, 86, "Visible triangles", "${engine.stats.visible}")?
+    field(p, 107, "Culled triangles", "${engine.stats.culled}")?
+    if engine.grid_width > 0 {
+        field(p, 128, "Terrain", "${engine.grid_width} x ${engine.grid_height}")?
+        field(p, 149, "Active LOD", "${engine.stats.lod}")?
+    } else {
+        field(p, 128, "Mesh", "OBJ")?
+        field(p, 149, "Active LOD", "Full detail")?
+    }
+    let rss = if hud.memory is .Some(bytes) { "${bytes / 1048576} MiB" } else { "Unavailable" }
+    field(p, 170, "Working set", rss)?
+    let eye = engine.camera.position
+    put(p, 16, 202, "Camera", INK)?
+    put(p, 134, 202, rig_name(nav.rig), ACTIVE)?
+    field(p, 225, "X", decimal(eye.x))?
+    field(p, 246, "Y", decimal(eye.y))?
+    field(p, 267, "Z", decimal(eye.z))?
+    field(p, 288, "Vertical FOV", "${decimal(engine.camera.fov)} deg")?
+    field(p, 309, "Flight speed", "${decimal(nav.speed)} m/s")?
+}
+
+priv fn binding(p: Panel, row: i32, key: str, action: str) needs { Win, Gdi } fails { basalt.Error } {
+    let y = 44 + row * 22
+    put(p, 16, y, key, MUTED)?
+    put(p, 132, y, action, INK)?
+}
+
+priv fn controls(dc: u64, geometry: Layout) needs { Win, Gdi } fails { basalt.Error } {
+    let s = geometry.scale
+    let width: i32 = if geometry.stacked { 274 } else { 536 }
+    let height: i32 = if geometry.stacked { 548 } else { 280 }
+    let p = panel(dc, s, px(16, s), width, height)?
+    put(p, 16, 13, "Camera", ACTIVE)?
+    binding(p, 0, "Left click", "Capture mouse")?
+    binding(p, 1, "Mouse / arrows", "Look around")?
+    binding(p, 2, "W A S D", "Move")?
+    binding(p, 3, "Space / Ctrl", "Rise / descend")?
+    binding(p, 4, "Shift", "Accelerate")?
+    binding(p, 5, "Wheel", "Change speed")?
+    binding(p, 6, "+ / -", "Zoom in / out")?
+    binding(p, 7, "O", "Toggle orbit")?
+    binding(p, 8, "C", "Toggle cinematic")?
+    binding(p, 9, "R", "Reset camera")?
+    let q = p
+    if geometry.stacked { q.y += px(268, s) } else { q.x += px(262, s) }
+    put(q, 16, 13, "View", ACTIVE)?
+    binding(q, 0, "F", "Fullscreen")?
+    binding(q, 1, "Tab", "Statistics")?
+    binding(q, 2, "F2", "Shaded")?
+    binding(q, 3, "F3", "Wireframe")?
+    binding(q, 4, "F4", "Normals")?
+    binding(q, 5, "F5", "Depth")?
+    binding(q, 6, "F6", "Elevation")?
+    binding(q, 7, "P", "Save PNG")?
+    binding(q, 8, "Esc", "Release or exit")?
+    binding(q, 9, "F1", "Close controls")?
+}
