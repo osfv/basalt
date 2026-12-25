@@ -99,7 +99,8 @@ units, defaults, format limits and byte order.
   one loop to `frame-000000.png`, `frame-000001.png` and so on. The default
   is 15 seconds at 30 FPS. `--duration` accepts 0.001 to 3600 seconds.
   `--fps` applies to frame exports and accepts 1 to 240. The frame count is
-  the nearest integer to duration × FPS, with a minimum of one.
+  the nearest integer to duration × FPS, with a minimum of one. Moving water
+  completes whole loops within the clip. Stills show it at rest.
 - `--benchmark` measures 120 frames after 12 warmups. It cannot be combined
   with output or cinematic options. `--serial` selects the single-threaded
   render path. Scene preparation can still use the worker pool. See

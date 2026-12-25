@@ -44,6 +44,8 @@ Timing restarts at frame zero and samples one loop at `i / 120` for
 Startup, terrain generation, cached lighting, file output, input processing,
 window scaling and presentation are outside the timer.
 
+These results are from 1.0.0. Later benchmarks also animate the water.
+
 ## Results
 
 For each parallel configuration, the row comes from the run with the

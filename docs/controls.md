@@ -44,6 +44,7 @@ keys and pauses playback. Click again to resume mouse control.
 | F4 | Surface normals |
 | F5 | Depth |
 | F6 | Elevation |
+| T | Pause or resume the moving water |
 | P | Save the current frame to a PNG in the working directory |
 
 Resizing changes the camera aspect ratio. The requested resolution caps
@@ -57,8 +58,10 @@ wireframe and diagnostic modes. Files use `basalt-<timestamp>.png`, with a
 numeric suffix if the name exists. Controls, statistics and notifications
 stay out of screenshots and cinematic exports.
 
-The viewer waits for input when the scene is still. Keep statistics visible
-to render continuously, or run `basalt --benchmark` for repeatable timing.
+Water keeps moving while you rest, at up to 30 FPS to spare the CPU. The
+viewer waits for input in dry scenes, diagnostic modes and while the water is
+paused. Keep
+statistics visible to render continuously, or run `basalt --benchmark` for repeatable timing.
 
 ## Adaptive resolution
 

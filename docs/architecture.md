@@ -114,7 +114,8 @@ reflects mountains, and from below it reflects the lakebed.
    trilinearly filtered [rock volume](../engine/world/rock.blood) adds
    detail on steep nearby faces without stretching a flat texture.
    Water intersects a horizontal plane. Ripples perturb the reflected
-   view. Rays outside it can sample the heightfield directly. Water colour
+   view. Two copies of them [drift](../engine/world/current.blood) with the
+   wind and cross-fade, so the motion loops without a seam. Rays outside it can sample the heightfield directly. Water colour
    depends on depth, angle, sky light and sun glint.
    [Underwater](../engine/world/underwater.blood), light attenuates with
    travel distance at different rates for red, green and blue. The
