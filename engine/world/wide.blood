@@ -1,0 +1,281 @@
+namespace basalt
+
+// Eight neighbouring pixels at a time. Every function here repeats the
+// arithmetic of its scalar counterpart in the same order, so a block and
+// eight single pixels give the same bits.
+priv const LANES: u64 = 8
+
+priv struct Wide3 {
+    priv x: simd<f32, 8>
+    priv y: simd<f32, 8>
+    priv z: simd<f32, 8>
+}
+
+@inline(always)
+priv fn wide(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+@inline(always)
+priv fn wide3(v: Vec3) -> Wide3 { Wide3 { x: wide(v.x), y: wide(v.y), z: wide(v.z) } }
+
+@inline(always)
+priv fn pick(m: simd<bool, 8>, a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, a, b) }
+
+@inline(always)
+priv fn Wide3.add(a: Wide3, b: Wide3) -> Wide3 { Wide3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline(always)
+priv fn Wide3.scale(a: Wide3, s: simd<f32, 8>) -> Wide3 { Wide3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+
+@inline(always)
+priv fn Wide3.lerp(a: Wide3, b: Wide3, t: simd<f32, 8>) -> Wide3 {
+    Wide3 { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t }
+}
+
+@inline(always)
+priv fn Wide3.dot(a: Wide3, b: Wide3) -> simd<f32, 8> { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@inline(always)
+priv fn pick3(m: simd<bool, 8>, a: Wide3, b: Wide3) -> Wide3 {
+    Wide3 { x: pick(m, a.x, b.x), y: pick(m, a.y, b.y), z: pick(m, a.z, b.z) }
+}
+
+@inline(always)
+priv fn wide_saturate(v: simd<f32, 8>) -> simd<f32, 8> {
+    pick(v < wide(1.0), pick(v > wide(0.0), v, wide(0.0)), wide(1.0))
+}
+
+@inline(always)
+priv fn wide_ramp(lo: f32, hi: f32, x: simd<f32, 8>) -> simd<f32, 8> {
+    let t = wide_saturate((x - wide(lo)) / wide(hi - lo))
+    t * t * (wide(3.0) - wide(2.0) * t)
+}
+
+@inline(always)
+priv fn wide_mix(a: simd<f32, 8>, b: simd<f32, 8>, t: simd<f32, 8>) -> simd<f32, 8> { a * (wide(1.0) - t) + b * t }
+
+@inline(always)
+priv fn wide_fourth(x: simd<f32, 8>) -> simd<f32, 8> {
+    let xx = x * x
+    xx * xx
+}
+
+@inline(always)
+priv fn wide_floor(x: simd<f32, 8>) -> simd<f32, 8> {
+    let whole = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(x))
+    pick(whole > x, whole - wide(1.0), whole)
+}
+
+// Cell coordinates wrapped to a power-of-two period.
+@inline(always)
+priv fn wide_cell(x: simd<f32, 8>, period: i32) -> simd<i32, 8> {
+    std.simd.f32x8.to_i32(x) & std.simd.i32x8.splat(period - 1)
+}
+
+@inline(always)
+priv fn gather(values: [f32], at: [i32; 8]) -> simd<f32, 8> {
+    std.simd.f32x8.from_array([
+        values[at[0].to_u64()], values[at[1].to_u64()], values[at[2].to_u64()], values[at[3].to_u64()],
+        values[at[4].to_u64()], values[at[5].to_u64()], values[at[6].to_u64()], values[at[7].to_u64()],
+    ])
+}
+
+@inline(always) @overflow(wrap)
+priv fn wide_field(values: [f32], u: simd<f32, 8>, v: simd<f32, 8>) -> simd<f32, 8> {
+    let side = PATTERN_SIDE.to_i32()
+    let x = u * wide(PATTERN_SIDE.to_f32()) - wide(0.5)
+    let y = v * wide(PATTERN_SIDE.to_f32()) - wide(0.5)
+    let i = wide_floor(x)
+    let j = wide_floor(y)
+    let one = std.simd.i32x8.splat(1)
+    let mask = std.simd.i32x8.splat(side - 1)
+    let row = std.simd.i32x8.splat(side)
+    let x0 = wide_cell(i, side)
+    let y0 = wide_cell(j, side)
+    let x1 = (x0 + one) & mask
+    let a = y0 * row
+    let b = ((y0 + one) & mask) * row
+    let dx = x - i
+    let nw = gather(values, std.simd.i32x8.to_array(a + x0))
+    let ne = gather(values, std.simd.i32x8.to_array(a + x1))
+    let sw = gather(values, std.simd.i32x8.to_array(b + x0))
+    let se = gather(values, std.simd.i32x8.to_array(b + x1))
+    wide_mix(wide_mix(nw, ne, dx), wide_mix(sw, se, dx), y - j)
+}
+
+@inline(always) @overflow(wrap)
+priv fn wide_layer(data: [f32], at: simd<i32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> {
+    let one = std.simd.i32x8.splat(1)
+    let below = at + std.simd.i32x8.splat(ROCK_ROW.to_i32())
+    let nw = gather(data, std.simd.i32x8.to_array(at))
+    let ne = gather(data, std.simd.i32x8.to_array(at + one))
+    let sw = gather(data, std.simd.i32x8.to_array(below))
+    let se = gather(data, std.simd.i32x8.to_array(below + one))
+    wide_mix(wide_mix(nw, ne, x), wide_mix(sw, se, x), y)
+}
+
+@overflow(wrap)
+priv fn wide_rock_sample(data: [f32], p: Wide3) -> simd<f32, 8> {
+    let x = wide_floor(p.x)
+    let y = wide_floor(p.y)
+    let z = wide_floor(p.z)
+    let period = ROCK_PERIOD.to_i32()
+    let slice = std.simd.i32x8.splat(ROCK_SLICE.to_i32())
+    let at = wide_cell(x, period) + wide_cell(y, period) * std.simd.i32x8.splat(ROCK_ROW.to_i32())
+        + wide_cell(z, period) * slice
+    let a = wide_layer(data, at, p.x - x, p.y - y)
+    let b = wide_layer(data, at + slice, p.x - x, p.y - y)
+    wide_mix(a, b, p.z - z)
+}
+
+priv fn wide_rock(data: [f32], p: Wide3, width: simd<f32, 8>) -> simd<f32, 8> {
+    let q = Wide3 {
+        x: p.x + wide(0.24) * p.z
+        y: wide(1.55) * p.y + wide(0.30) * p.x - wide(0.37) * p.z
+        z: p.z - wide(0.27) * p.x
+    }
+    let base = wide_rock_sample(data, q.scale(wide(5100.0)))
+    let turned = Wide3 { x: q.z, y: q.y + wide(0.38) * q.z, z: wide(0.0) - q.x }
+    let small = wide_rock_sample(data, turned.scale(wide(19600.0)))
+    let detail = base * wide(0.80) + wide(0.83) * small * (wide(1.0) - wide_ramp(0.000024, 0.00008, width))
+    let close = width < wide(0.000022)
+    if !std.simd.boolx8.any(close) { return detail }
+    let chips = wide_rock_sample(data, Wide3 { x: q.y, y: q.x, z: q.z }.scale(wide(73000.0)))
+    pick(close, detail + wide(0.62) * chips * (wide(1.0) - wide_ramp(0.000005, 0.000022, width)), detail)
+}
+
+@inline(always)
+priv fn wide_scatter(v: View, color: Wide3, dir: Wide3, distance: simd<f32, 8>, y: simd<f32, 8>) -> Wide3 {
+    let one = wide(1.0)
+    let h = (y - wide(v.floor_y)) * wide(v.inv_height)
+    let range = distance * wide(v.inv_size)
+    let altitude = wide_saturate(h) * (one - wide(0.60) * wide_ramp(0.65, 1.8, range))
+    let t = range * (wide(0.25) + wide(0.98) * range) * wide(v.light.haze) * (one - wide(0.72) * altitude)
+    let fog = one - one / (one + t + wide(0.52) * t * t)
+    let alignment = wide_fourth(wide_saturate(dir.dot(wide3(v.light.sun))))
+    let direct = wide3(v.light.direct)
+    let haze = wide3(v.light.ambient.scale(1.45)).lerp(wide3(v.light.horizon), wide(0.10) + wide(0.67) * alignment)
+    let far = range * wide(v.light.haze)
+    if std.simd.boolx8.any(far > wide(1.2)) {
+        let glow = wide(0.033) * alignment + wide(0.16) * wide_fourth(alignment)
+            + wide(0.41) * wide_fourth(wide_fourth(alignment))
+        let horizon = wide3(v.light.horizon).lerp(direct, wide(0.16) * alignment).add(direct.scale(glow))
+        haze = haze.lerp(horizon, wide_ramp(1.2, 4.5, far))
+    }
+    color.lerp(haze, fog)
+}
+
+priv fn wide_ground(v: View, ray: Wide3, depth: simd<f32, 8>, tint: Wide3, maps: Patterns) -> Wide3 {
+    let one = wide(1.0)
+    let size = wide(v.inv_size)
+    let t = one / depth
+    let len = std.simd.f32x8.sqrt(ray.dot(ray))
+    let dir = ray.scale(one / len)
+    let p = wide3(v.eye).add(ray.scale(t))
+    let u = (p.x + wide(0.36) * p.y) * size
+    let z = (p.z - wide(0.81) * p.y) * size
+    let width = t * wide(v.pixel_scale)
+    let strata = (p.y + wide(0.23) * p.x + wide(0.16) * p.z) * size
+    let grain = wide(0.0)
+    let mottling = grain
+    let grit = grain
+    if std.simd.boolx8.any(width < wide(0.00095)) {
+        grain = wide_field(maps.stone, u * wide(8.3), z * wide(8.3)) * (one - wide_ramp(0.00017, 0.00095, width))
+    }
+    if std.simd.boolx8.any(width < wide(0.0024)) {
+        mottling = wide_field(maps.stone, u * wide(1.76) + z * wide(1.4), strata * wide(4.7) + wide(0.06) * z)
+            * (one - wide_ramp(0.0006, 0.0024, width))
+    }
+    if std.simd.boolx8.any(width < wide(0.00018)) {
+        grit = wide_field(maps.stone, u * wide(26.0) + z * wide(9.0), strata * wide(36.0))
+            * (one - wide_ramp(0.00004, 0.00018, width))
+    }
+    let contrast = one - wide(0.66) * wide_ramp(0.07, 0.26, tint.z)
+    let variation = contrast * (wide(0.44) * grain + wide(0.32) * mottling + wide(0.36) * grit)
+    let range = t * len * size
+    let near = (range < wide(0.075)) & (width < wide(0.00012))
+    if std.simd.boolx8.any(near) {
+        let weight = (one - wide_ramp(0.018, 0.075, range)) * (one - wide_ramp(0.000055, 0.00012, width))
+        let detail = wide_rock(maps.rock, p.scale(size), width)
+        let rough = wide(0.15) * variation + (wide(0.43) + wide(0.72) * contrast) * detail
+        variation = pick(near, wide_mix(variation, rough, weight), variation)
+    }
+    let color = tint.scale(std.simd.f32x8.max(one + variation, wide(0.14)))
+    wide_scatter(v, color, dir, t * len, p.y)
+}
+
+priv fn wide_sky(light: Light, ray: Wide3, maps: Patterns) -> Wide3 {
+    let one = wide(1.0)
+    let dir = ray.scale(one / std.simd.f32x8.sqrt(ray.dot(ray)))
+    let h = std.simd.f32x8.max(dir.y, wide(0.0))
+    let direct = wide3(light.direct)
+    let alignment = wide_saturate(dir.dot(wide3(light.sun)))
+    let sunset = wide_fourth(alignment)
+    let horizon = wide3(light.horizon).lerp(direct, wide(0.16) * sunset)
+    let clear = wide3(light.zenith).lerp(horizon, one / (one + wide(130.0) * h * h))
+    let glow = direct.scale(wide(0.033) * sunset + wide(0.16) * wide_fourth(sunset)
+        + wide(0.41) * wide_fourth(wide_fourth(sunset)))
+    let disk = wide_ramp(0.999916, 0.999949, alignment)
+    let color = clear.add(glow).add(direct.scale(wide(5.5) * disk))
+    let low = h <= wide(0.004)
+    let ground = color.lerp(wide3(light.ambient.scale(0.32)), wide_ramp(0.0, 0.74, wide(0.0) - dir.y))
+    if std.simd.boolx8.all(low) { return ground }
+    let distance = wide(0.213) / (h + wide(0.11))
+    let x = dir.x * distance + dir.z * wide(0.12) + wide(0.186)
+    let y = dir.z * distance + wide(0.017)
+    let cloud = wide_field(maps.clouds, x, y)
+    let detail = wide_field(maps.clouds, x * wide(2.8) + wide(0.7), y * wide(3.9) - wide(0.2))
+    let density = wide_ramp(0.035, 0.43, cloud + wide(0.26) * detail) * wide_ramp(0.012, 0.17, h)
+    let lit = wide3(light.ambient.scale(1.30)).add(direct.scale(wide(0.24) + wide(0.16) * sunset))
+    let vapor = lit.scale(wide(1.14) - wide(0.77) * cloud + wide(0.28) * detail)
+    pick3(low, ground, color.lerp(vapor, wide(0.65) * density))
+}
+
+@inline(always)
+priv fn wide_code(x: simd<f32, 8>, exposure: f32) -> [i32; 8] {
+    let level = std.simd.f32x8.to_i32(x * wide(exposure) * wide(4096.0) + wide(0.5))
+    std.simd.i32x8.to_array(std.simd.i32x8.clamp(level, 0, 16384))
+}
+
+// Shade a block that holds only land or only sky above the water. Returns
+// false for any other block and leaves it to the scalar path.
+priv fn resolve_block(mut pixels: [u32], v: View, start: Vec3, x: u64, samples: [Sample], maps: Patterns, curve: [u8]) -> bool {
+    let first = x.to_f32()
+    let column = wide(first) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let ray = wide3(start).add(wide3(v.right).scale(column))
+    let s = samples[0..LANES]
+    let depth = std.simd.f32x8.from_array([
+        s[0].depth, s[1].depth, s[2].depth, s[3].depth, s[4].depth, s[5].depth, s[6].depth, s[7].depth,
+    ])
+    let empty = std.simd.boolx8.bitmask(depth == wide(0.0))
+    if empty != 0 && empty != 255 { return false }
+    if v.water {
+        let down = ray.y < wide(-1e-6)
+        let wet = if empty == 0 { down & (wide(v.sea - v.eye.y) / ray.y < wide(1.0) / depth) } else { down }
+        if std.simd.boolx8.any(wet) { return false }
+    }
+    let color = if empty == 0 {
+        let tint = Wide3 {
+            x: std.simd.f32x8.from_array([
+                s[0].color.x, s[1].color.x, s[2].color.x, s[3].color.x,
+                s[4].color.x, s[5].color.x, s[6].color.x, s[7].color.x,
+            ])
+            y: std.simd.f32x8.from_array([
+                s[0].color.y, s[1].color.y, s[2].color.y, s[3].color.y,
+                s[4].color.y, s[5].color.y, s[6].color.y, s[7].color.y,
+            ])
+            z: std.simd.f32x8.from_array([
+                s[0].color.z, s[1].color.z, s[2].color.z, s[3].color.z,
+                s[4].color.z, s[5].color.z, s[6].color.z, s[7].color.z,
+            ])
+        }
+        wide_ground(v, ray, depth, tint, maps)
+    } else { wide_sky(v.light, ray, maps) }
+    let r = wide_code(color.x, v.exposure)
+    let g = wide_code(color.y, v.exposure)
+    let b = wide_code(color.z, v.exposure)
+    for i in 0..LANES {
+        pixels[i] = (curve[r[i].to_u64()].to_u32() << 16) | (curve[g[i].to_u64()].to_u32() << 8)
+            | curve[b[i].to_u64()].to_u32()
+    }
+    true
+}

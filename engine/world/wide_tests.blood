@@ -1,0 +1,40 @@
+namespace basalt
+
+// The scalar shader is the reference. Compare whole frames, so blocks that
+// straddle a ridge, the shore or the right edge are covered too.
+priv fn matches_single_pixels(mut e: Engine) -> bool needs { std.tasks.Tasks } {
+    render(mut e)
+    let v = view_for(e)
+    let width = e.frame.width
+    for y in 0..e.frame.height {
+        let start = v.forward.add(v.up.scale(y.to_f32()))
+        for x in 0..width {
+            let i = y * width + x
+            let ray = start.add(v.right.scale(x.to_f32()))
+            let color = shade(e.scene, e.mirror, v, ray, e.buffer.samples[i], e.maps)
+            if e.frame.pixels[i] != resolve_pixel(v, color, e.curve) { return false }
+        }
+    }
+    true
+}
+
+test "blocks of eight pixels match the scalar shader exactly" {
+    provide { std.tasks.PoolTasks } {
+        for time in [Time.Golden, Time.Noon, Time.Night] {
+            let e = test_landscape(163, 90, Settings { time })?
+            e.tide = 0.3
+            let home = e.camera
+            for (yaw, pitch) in [(0.0f32, 0.0f32), (0.0, -0.5), (2.0, 0.4), (-1.7, -0.1)] {
+                e.camera.yaw = home.yaw + yaw
+                e.camera.pitch = pitch
+                assert matches_single_pixels(mut e)
+            }
+            // Stand close enough for every octave of the rock detail.
+            e.camera = home
+            let p = e.camera.position
+            e.camera.position.y = e.scene.ground(p.x, p.z).max(e.scene.sea) + 0.0004 * e.extent
+            e.camera.pitch = -0.6
+            assert matches_single_pixels(mut e)
+        }
+    }
+}

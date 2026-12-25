@@ -105,9 +105,19 @@ priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [
     let start = v.forward.add(v.up.scale((y * n).to_f32()))
     if n == 1 {
         let row = y * width
-        for x in 0..width {
-            let ray = start.add(v.right.scale(x.to_f32()))
-            pixels[x] = resolve_pixel(v, shade(scene, mirror, v, ray, samples[row + x], maps), curve)
+        let x: u64 = 0
+        let blocks = v.mode == .Shaded && (!v.water || v.eye.y > v.sea)
+        while x < width {
+            let end = std.num.min(x + LANES, width)
+            if !blocks || end - x < LANES
+                || !resolve_block(mut pixels[x..end], v, start, x, samples[row + x..row + end], maps, curve)
+            {
+                for i in x..end {
+                    let ray = start.add(v.right.scale(i.to_f32()))
+                    pixels[i] = resolve_pixel(v, shade(scene, mirror, v, ray, samples[row + i], maps), curve)
+                }
+            }
+            x = end
         }
         return
     }
