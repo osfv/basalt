@@ -1,0 +1,69 @@
+namespace basalt
+
+// Flat ground with one long wall across it at z = 96.
+priv fn walled_ground(height: f32) -> (Vec<Vertex>, Grid) {
+    let v = Vec.with_capacity<Vertex>(161 * 225)
+    for z in 0..225u64 {
+        for x in 0..161u64 {
+            let y = if z >= 94 && z <= 98 { height } else { 0.0f32 }
+            v.push(Vertex { position: v3(x.to_f32(), y, z.to_f32()), normal: Vec3 { y: 1.0 }, uv: Vec2 {} })
+        }
+    }
+    let g = Grid.new(v, 161, 225, 1.0)
+    (v, g)
+}
+
+priv fn view_from(eye: Vec3, target: Vec3) -> Mat4 {
+    perspective(70.0, 1.5, 0.1, 600.0).mul(look_at(eye, target, Vec3 { y: 1.0 }))
+}
+
+test "a wall hides the ground behind it but nothing in front" {
+    let (_, g) = walled_ground(30.0)
+    let eye = v3(80.0, 5.0, 20.0)
+    hide_chunks(mut g, eye, view_from(eye, v3(80.0, 5.0, 200.0)))
+    let hidden: u64 = 0
+    for c in g.chunks {
+        if c.z < 96 { assert !c.hidden }
+        else if c.hidden { hidden += 1 }
+    }
+    assert hidden > 0
+    // From above the wall the same ground comes back into view.
+    choose_lod(mut g, 200, Camera { position: eye }, 7.5)
+    let above = v3(80.0, 120.0, 20.0)
+    hide_chunks(mut g, above, view_from(above, v3(80.0, 0.0, 200.0)))
+    for c in g.chunks { assert !c.hidden }
+}
+
+test "hiding covered chunks leaves every sample unchanged at mixed levels" {
+    let v = patch_vertices(161, 193)
+    // Broad hills in both directions over the small bumps of the patch.
+    for p in mut v {
+        let x = p.position.x
+        let z = p.position.z
+        p.position.y += 30.0 * (0.03 * x).sin().abs() + 50.0 * (0.035 * z + 0.01 * x).sin().abs()
+        p.color = v3(x, p.position.y, z)
+    }
+    let g = Grid.new(v, 161, 193, 1.0)
+    let r = Raster.new(150, 100)
+    let hidden: u64 = 0
+    for i in 0..24u64 {
+        let turn = i.to_f32() * 0.61
+        let eye = v3(20.0 + ((i * 37) % 120).to_f32(), 0.0, 20.0 + ((i * 53) % 150).to_f32())
+        eye.y = v[eye.z.to_u64() * 161 + eye.x.to_u64()].position.y + 2.0 + (i % 4).to_f32() * 3.0
+        let m = view_from(eye, eye.add(v3(turn.sin(), -0.1 * (i % 3).to_f32(), turn.cos())))
+        choose_lod(mut g, 100, Camera { position: eye }, 4.0 + (i % 5).to_f32() * 6.0)
+        r.begin()
+        submit_grid(mut r, v, g, m, .Shaded)
+        r.draw(Texture.empty(), false)
+        let before = r.samples.clone()
+        hide_chunks(mut g, eye, m)
+        for c in g.chunks { if c.hidden { hidden += 1 } }
+        r.begin()
+        submit_grid(mut r, v, g, m, .Shaded)
+        r.draw(Texture.empty(), false)
+        for k in 0..before.len() {
+            assert before[k].depth == r.samples[k].depth && before[k].color == r.samples[k].color
+        }
+    }
+    assert hidden > 50
+}

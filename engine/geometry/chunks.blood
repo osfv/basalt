@@ -14,6 +14,7 @@ priv struct Chunk {
     priv morph: f32 = 0.0
     priv refine: bool = false
     priv loss: [f32; 4] = [0.0f32; 4]
+    priv hidden: bool = false
 }
 
 /// Chunks refer to a single global grid. Adjacent chunks share a row or column.
@@ -25,6 +26,7 @@ pub struct Grid {
     priv size: f32
     priv chunks: Vec<Chunk>
     priv detail: Refinement = Refinement {}
+    priv ridges: Ridges = Ridges {}
 }
 
 pub fn Grid.empty() -> Grid { Grid { width: 0, height: 0, columns: 0, size: 0.0, chunks: [] } }
@@ -48,7 +50,7 @@ pub fn Grid.new(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid
             chunks.push(Chunk { x, z, end_x, end_z, bounds })
         }
     }
-    Grid { width, height, columns, size: cell, chunks }
+    Grid { width, height, columns, size: cell, chunks, ridges: find_ridges(vertices, width, height) }
 }
 
 /// Target maximum edge length in pixels. Beyond the primary grid, SHAPE_SHARE
@@ -61,6 +63,7 @@ priv fn select_lod(mut g: Grid, eye: Vec3, focal_pixels: f32, edge_pixels: f32) 
     for chunk in mut g.chunks {
         let distance = chunk.bounds.distance(eye)
         chunk.refine = distance < g.detail.radius
+        chunk.hidden = false
         chunk.max_x = widest_stride(chunk.x, chunk.end_x, g.width, g.border)
         chunk.max_z = widest_stride(chunk.z, chunk.end_z, g.height, g.border)
         set_level(mut chunk, g.size, reach, distance)
@@ -230,7 +233,7 @@ priv fn submit_range(mut r: Raster, vertices: [Vertex], g: Grid, matrix: Mat4, m
         let z = if matrix.d.z < 0.0 { rows - 1 - row } else { row }
         let i = z * g.columns + x
         let c = g.chunks[i]
-        if frustum.intersects(c.bounds) {
+        if !c.hidden && frustum.intersects(c.bounds) {
             draw_chunk(mut r, vertices, g, i, matrix, mode)
             let lod: u64 = match c.step { 1 => 0, 2 => 1, 4 => 2, 8 => 3, _ => 4 }
             r.stats.lod = std.num.max(r.stats.lod, lod)

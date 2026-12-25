@@ -222,6 +222,7 @@ pub fn render_frame(mut e: Engine) -> Timings needs { std.tasks.Tasks } {
     reflect_scene(mut e, projection, target)
     let reflected = std.perf.now_ns()
     let matrix = projection.mul(c.view_matrix())
+    if e.grid_width > 0 && e.scene.is_open(c.position) { hide_chunks(mut e.scene.grid, c.position, matrix) }
     if e.settings.serial { e.buffer.begin() } else { reset_geometry(mut e.buffer) }
     if e.grid_width > 0 {
         // Free flight can cross the bed. The reverse side must still
