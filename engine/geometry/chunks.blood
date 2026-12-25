@@ -249,6 +249,10 @@ priv fn setup_batches(mut batches: Vec<Raster>, vertices: [Vertex], g: Grid, mat
         submit_range(mut worker[0], vertices, g, matrix, mode, lo, hi)
         bin_faces(mut worker[0])
     }
+    total_stats(batches)
+}
+
+priv fn total_stats(batches: [Raster]) -> Stats {
     let stats = Stats {}
     for batch in batches {
         stats.visible += batch.stats.visible

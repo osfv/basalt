@@ -95,8 +95,11 @@ reflects mountains, and from below it reflects the lakebed.
    the endpoint slopes and fade to the original triangles with distance.
    Subdivision starts from the same morphed vertices as adjacent chunks.
    Imported heights never receive these corrections.
+   OBJ meshes have no levels of detail. At load, Basalt sorts their triangles
+   along a Morton curve and [groups](../engine/geometry/clusters.blood) them in
+   clusters of up to 512 with their own bounding boxes.
 2. **Transform and clip.** Reject boxes outside the frustum, then transform
-   vertices once per chunk or indexed mesh. Outcodes skip wholly rejected
+   vertices once per chunk or mesh cluster. Outcodes skip wholly rejected
    faces and identify which planes to clip. Sutherland–Hodgman clips in
    homogeneous space and interpolates colours and UVs before division.
    The resulting convex polygon uses at most nine vertices. Wireframe hides
@@ -129,7 +132,7 @@ reflects mountains, and from below it reflects the lakebed.
 
 After detail selection, each geometry task reads immutable vertices and
 owns its transformed points, faces and tile lists. Tasks visit contiguous
-ranges of a near-to-far chunk order. A prefix sum groups face IDs by
+ranges of a near-to-far chunk order, or of the fixed cluster order for a mesh. A prefix sum groups face IDs by
 24-row strips. Extremely tall or heavily overlapping faces can exceed the
 reference budget. In that case the strip scans the batch's ordered faces.
 

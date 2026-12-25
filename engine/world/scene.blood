@@ -29,6 +29,7 @@ pub struct Scene {
     pub home: Camera
     pub focus: Vec3
     pub extent: f32
+    priv clusters: Clusters
 }
 
 priv fn scene_light(options: Settings) -> Light {
@@ -191,6 +192,7 @@ pub fn height_scene(h: Heightfield, options: Settings, generated: Option<terrain
         texture
         water: options.water && low < h.sea
         home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
+        clusters: Clusters.empty()
     }
     if generated.is_some() { compose(mut scene, options.preset, relief) }
     else { frame_import(mut scene)? }
@@ -214,8 +216,9 @@ pub fn mesh_scene(move mesh: Mesh, options: Settings) -> Scene fails { Error } {
         let albedo = ground_color(env, v.position, Slope { normal: v.normal, hollow: 0.0 })
         v.color = illuminate(v.color.mul(albedo), v.normal, light, 1.0, 1.0)
     }
+    let clusters = cluster_mesh(mesh, bounds)
     let scene = Scene {
-        mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
+        clusters, mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
         texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
     }
     frame_import(mut scene)?
