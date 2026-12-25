@@ -70,6 +70,35 @@ priv fn waves(p: Vec3, v: View, width: f32, maps: Patterns) -> (Vec3, f32, f32) 
     (slope.scale(1.0 / slope.length()), wave, swell)
 }
 
+// Baked light and material of the bed directly below a surface point.
+// Points beyond the grid read its nearest edge.
+priv fn bed_color(scene: Scene, p: Vec3) -> Vec3 {
+    let margin = scene.grid.border
+    let stride = scene.grid.width
+    let b = scene.bounds
+    let first = scene.mesh.vertices[margin * stride + margin].uv
+    let last = scene.mesh.vertices[(scene.grid.height - margin - 1) * stride + stride - margin - 1].uv
+    let u = saturate((p.x - b.lo.x) / (b.hi.x - b.lo.x))
+    let v = saturate((p.z - b.lo.z) / (b.hi.z - b.lo.z))
+    scene.texture.sample(v2(mix(first.x, last.x, u), mix(first.y, last.y, v)))
+}
+
+@inline
+priv fn luminance(c: Vec3) -> f32 { c.dot(v3(0.2126, 0.7152, 0.0722)) }
+
+// Shallow water is bright because its bed returns sunlight. In shadow it
+// stays as dark as the lake, or the shore glows as a one-pixel line that
+// steps and flickers in motion. The last few metres clear to show the bed.
+@inline
+priv fn water_body(light: Light, bed: Vec3, depth: f32, swell: f32) -> (Vec3, f32) {
+    let shallow = v3(0.046, 0.241, 0.175)
+    let deep = v3(0.010, 0.089, 0.077)
+    let sunlit = ramp(0.0, 0.118 * luminance(light.direct), luminance(bed))
+    let tint = deep.lerp(shallow, (1.0 - ramp(0.0, 0.0052, depth)) * sunlit)
+    let water = tint.mul(light.ambient.scale(2.0 + 0.28 * swell))
+    (water.lerp(bed, 0.8 * (1.0 - ramp(0.0, 0.0003, depth))), sunlit)
+}
+
 @inline(always)
 priv fn lake(scene: Scene, image: Reflection, v: View, dir: Vec3, p: Vec3, ray_depth: f32, maps: Patterns) -> Vec3 {
     let depth = column_depth(scene, p, ray_depth) * v.inv_size
@@ -78,11 +107,9 @@ priv fn lake(scene: Scene, image: Reflection, v: View, dir: Vec3, p: Vec3, ray_d
     let cos_i = saturate(-dir.dot(n))
     let reflected = dir.add(n.scale(2.0 * cos_i))
     let fresnel = 0.034 + 0.92 * fourth(1.0 - cos_i)
-    let shallow = v3(0.046, 0.241, 0.175)
-    let deep = v3(0.010, 0.089, 0.077)
-    let absorption = ramp(0.0, 0.0052, depth)
-    let water = shallow.lerp(deep, absorption).mul(v.light.ambient.scale(2.0 + 0.28 * swell))
-    let foam = (1.0 - ramp(0.0, 0.00027, depth)) * (0.046 + 0.036 * wave)
+    let bed = if depth < 0.0052 { bed_color(scene, p) } else { Vec3 {} }
+    let (water, sunlit) = water_body(v.light, bed, depth, swell)
+    let foam = (1.0 - ramp(0.0, 0.00027, depth)) * (0.046 + 0.036 * wave) * sunlit
     // Limit distortion near either bank. Otherwise a tilted normal can
     // sample sky from under the reflected shoreline.
     let room = depth.min(ray_depth * v.inv_size)

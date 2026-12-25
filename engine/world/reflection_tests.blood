@@ -20,3 +20,18 @@ test "a reflection at the shoreline reads only the bank above it" {
         assert reflected_color(bank, e.scene, v, p, ray, ray, e.maps) == expected
     }
 }
+
+test "shallow water glows over a sunlit bed and stays dark in shadow at any time" {
+    for time in [Time.Dawn, Time.Noon, Time.Golden, Time.Dusk, Time.Night] {
+        let light = lighting(time)
+        let sunny = v3(0.3, 0.25, 0.15).mul(light.direct)
+        let shade = v3(0.03, 0.03, 0.03).mul(light.ambient)
+        let (deep, _) = water_body(light, sunny, 0.0052, 0.0)
+        let (bright, _) = water_body(light, sunny, 0.0015, 0.0)
+        assert bright.y > 1.5 * deep.y
+        for i in 0..=52u64 {
+            let (dark, _) = water_body(light, shade, i.to_f32() * 0.0001, 0.0)
+            assert luminance(dark) < 1.1 * luminance(deep)
+        }
+    }
+}
