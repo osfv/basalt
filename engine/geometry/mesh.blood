@@ -23,7 +23,7 @@ pub fn Mesh.transformed(m: Mesh, model: Mat4) -> Mesh fails { Error } {
     let .Some(n) = model.linear().normal_matrix() else {
         fail Error { message: "A singular transform has no normal matrix." }
     }
-    let result = Mesh { vertices: Vec.with_capacity<Vertex>(m.vertices.len()), indices: m.indices.clone() }
+    let result = Mesh { vertices: Vec.with_capacity<Vertex>(m.vertices.len()), indices: m.indices.clone(), painted: m.painted }
     for v in m.vertices {
         let p = model.apply(v.position.extend(1.0))
         if !p.finite() || p.w != 1.0 { fail Error { message: "Model transform must be affine and finite." } }

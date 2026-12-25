@@ -213,8 +213,11 @@ pub fn mesh_scene(move mesh: Mesh, options: Settings) -> Scene fails { Error } {
         relief: (1.65 * size.y).max(0.115 * extent), size: extent, light
     }
     for v in mut mesh.vertices {
-        let albedo = ground_color(env, v.position, Slope { normal: v.normal, hollow: 0.0 })
-        v.color = illuminate(v.color.mul(albedo), v.normal, light, 1.0, 1.0)
+        let albedo = v.color
+        if !mesh.painted {
+            albedo = albedo.mul(ground_color(env, v.position, Slope { normal: v.normal, hollow: 0.0 }))
+        }
+        v.color = illuminate(albedo, v.normal, light, 1.0, 1.0)
     }
     let clusters = cluster_mesh(mesh, bounds)
     let scene = Scene {

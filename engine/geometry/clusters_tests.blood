@@ -89,3 +89,19 @@ test "coincident triangles keep their file order" {
     let expected: Vec<u32> = [0, 1, 0]
     assert order == expected
 }
+
+test "painted meshes keep vertex colours and turning away clears the last view" {
+    provide { std.tasks.PoolTasks } {
+        let m = quad()
+        for v in mut m.vertices { v.color = v3(0.0, 1.0, 0.0) }
+        m.painted = true
+        let e = engine(mesh_scene(move m, Settings {})?, Settings {}, 64, 36)
+        for v in e.scene.mesh.vertices { assert v.color.y > 0.0 && v.color.x == 0.0 && v.color.z == 0.0 }
+        render(mut e)
+        assert e.stats.visible > 0
+        e.camera.yaw += std.f32.PI
+        render(mut e)
+        assert e.stats.visible == 0
+        for s in e.buffer.samples { assert s.depth == 0.0 }
+    }
+}
