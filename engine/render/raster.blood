@@ -94,10 +94,11 @@ priv fn bin_faces(mut r: Raster) {
     // A tall viewport and many screen-spanning triangles could otherwise
     // require hundreds of IDs per face. Scan those batches in submission order.
     let budget = std.num.min(16_777_216u64, 1024 + 8 * faces.len())
+    let rows = tile_rows(r.height)
     let count: u64 = 0
     for f in faces {
-        let first = f.y0.to_u64() / TILE_ROWS
-        let last = (f.y1.to_u64() - 1) / TILE_ROWS
+        let first = f.y0.to_u64() / rows
+        let last = (f.y1.to_u64() - 1) / rows
         count += last + 1 - first
         if count > budget {
             r.bins.scan = true
@@ -115,8 +116,8 @@ priv fn bin_faces(mut r: Raster) {
     let i = faces.len()
     while i != 0 {
         i -= 1
-        let first = faces[i].y0.to_u64() / TILE_ROWS
-        let last = (faces[i].y1.to_u64() - 1) / TILE_ROWS
+        let first = faces[i].y0.to_u64() / rows
+        let last = (faces[i].y1.to_u64() - 1) / rows
         for j in first..=last {
             offsets[j] -= 1
             r.bins.ids[offsets[j]] = i.to_u32()
@@ -130,28 +131,28 @@ priv fn draw_tiles(mut r: Raster, texture: Texture, wire: bool, batches: [Raster
     let points: [Projected] = r.points
     let faces: [Face] = r.faces
     let bins = r.bins
+    let tile = tile_rows(r.height)
     let pixels = r.samples.slice_mut(0, r.samples.len())
-    std.tasks.par_for_chunks_mut(mut pixels, width * TILE_ROWS) { index, mut rows =>
+    std.tasks.par_for_chunks_mut(mut pixels, width * tile) { index, mut rows =>
         for s in mut rows { s = Sample {} }
-        let y0 = index * TILE_ROWS
+        let y0 = index * tile
         let y1 = y0 + rows.len() / width
         if batches.len() == 0 {
-            draw_bin(mut rows, width, y0, y1, bins, faces, points, texture, wire)
+            draw_bin(mut rows, width, index, y0, y1, bins, faces, points, texture, wire)
         } else {
             // Batch order recovers serial submission order, including depth
             // ties, independently of which worker completed first.
             for b in batches {
-                draw_bin(mut rows, width, y0, y1, b.bins, b.faces, b.points, texture, wire)
+                draw_bin(mut rows, width, index, y0, y1, b.bins, b.faces, b.points, texture, wire)
             }
         }
     }
 }
 
 priv fn draw_bin(
-    mut rows: [Sample], width: u64, y0: u64, y1: u64,
+    mut rows: [Sample], width: u64, index: u64, y0: u64, y1: u64,
     bins: Bins, faces: [Face], points: [Projected], texture: Texture, wire: bool,
 ) {
-    let index = y0 / TILE_ROWS
     let lo = if bins.scan { 0u64 } else { bins.offsets[index] }
     let hi = if bins.scan { faces.len() } else { bins.offsets[index + 1] }
     for i in lo..hi {

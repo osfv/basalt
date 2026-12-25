@@ -134,7 +134,7 @@ reflects mountains, and from below it reflects the lakebed.
 After detail selection, each geometry task reads immutable vertices and
 owns its transformed points, faces and tile lists. Tasks visit contiguous
 ranges of a near-to-far chunk order, or of the fixed cluster order for a mesh. A prefix sum groups face IDs by
-24-row strips. Extremely tall or heavily overlapping faces can exceed the
+strips of 8 to 24 rows, depending on the image height. Extremely tall or heavily overlapping faces can exceed the
 reference budget. In that case the strip scans the batch's ordered faces.
 
 Each raster task borrows a disjoint mutable strip of the sample array and

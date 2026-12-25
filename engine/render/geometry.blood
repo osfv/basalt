@@ -3,7 +3,9 @@ namespace basalt
 // Eight fractional bits let both sides of a shared edge agree at pixel centres.
 priv const SUBPIXEL: i64 = 256
 priv const HALF_PIXEL: i64 = 128
-priv const TILE_ROWS: u64 = 24
+
+// Small targets need shorter tiles or most workers have nothing to draw.
+priv fn tile_rows(height: u64) -> u64 { if height <= 384 { 8 } else if height <= 640 { 16 } else { 24 } }
 
 @derive(Copy)
 priv struct Projected {
@@ -75,10 +77,11 @@ pub fn Raster.new(width: u64, height: u64) -> Raster
 // Geometry batches never touch samples. Only the destination raster owns
 // the framebuffer, regardless of how many tasks prepare the terrain.
 priv fn staging(width: u64, height: u64) -> Raster {
+    let rows = tile_rows(height)
     Raster {
         width, height, samples: []
         stats: Stats {}, points: [], faces: [], cache: []
-        bins: Bins { offsets: Vec.filled<u64>((height + TILE_ROWS - 1) / TILE_ROWS + 1, 0), ids: [] }
+        bins: Bins { offsets: Vec.filled<u64>((height + rows - 1) / rows + 1, 0), ids: [] }
     }
 }
 

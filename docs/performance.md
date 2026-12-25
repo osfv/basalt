@@ -113,7 +113,7 @@ builds used different terrain and shading from 1.0. Use the final serial
 comparison above to isolate the current cost of parallelism.
 
 [Spatial culling and shared edges](architecture.md#render-a-frame) limit
-the geometry. Workers prepare batches, rasterize exclusive 24-row strips
+the geometry. Workers prepare batches, rasterize exclusive 8 to 24-row strips
 and resolve disjoint rows. The renderer reuses geometry storage, depth,
 colour and bin buffers. The reflection image uses fewer pixels while
 retaining the same geometry at the waterline.
