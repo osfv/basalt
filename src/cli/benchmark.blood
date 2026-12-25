@@ -26,11 +26,13 @@ priv fn benchmark(mut e: basalt.Engine, a: Args) needs { std.tasks.Tasks, std.sy
     let resolve: u64 = 0
     for i in 0..WARMUP {
         e.camera = basalt.cinematic(e, i.to_f32() / FRAMES.to_f32())
+        basalt.flow_clip(mut e, i.to_f32() / FRAMES.to_f32(), basalt.WATER_PERIOD)
         basalt.render(mut e)
     }
     for i in 0..FRAMES {
         let start = std.perf.now_ns()
         e.camera = basalt.cinematic(e, i.to_f32() / FRAMES.to_f32())
+        basalt.flow_clip(mut e, i.to_f32() / FRAMES.to_f32(), basalt.WATER_PERIOD)
         let phases = basalt.render_frame(mut e)
         let dt = std.perf.now_ns() - start
         reflections += phases.reflection
