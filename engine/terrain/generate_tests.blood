@@ -12,12 +12,13 @@ test "serial and pooled generation agree and both seed halves affect relief" {
     }
     incise(mut serial, c, 187.5, 375.0)
     weather(mut serial, c, 187.5, 375.0)
+    let wet = flow(mut serial, c, 187.5, 375.0)
     provide { std.tasks.PoolTasks } {
         let a = generate(c)?
         let b = generate(c)?
         assert a.width == 65 && a.height == 33 && a.heights.len() == 65 * 33
         assert a.dx == 187.5 && a.dz == 375.0 && a.sea == 0.0
-        assert a.heights == serial && a.heights == b.heights
+        assert a.heights == serial && a.heights == b.heights && a.wet == wet
         let other = generate(Config { seed: 43, ..c })?
         let high = generate(Config { seed: 0x8000_0000_0000_002a, ..c })?
         let changed: u64 = 0

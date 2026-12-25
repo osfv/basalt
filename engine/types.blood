@@ -33,6 +33,15 @@ pub struct Heightfield {
     pub dz: f32
     pub sea: f32
     pub heights: Vec<f32>
+    /// Depth in metres of rivers and raised lakes, negative on dry land. Wet
+    /// cells store the water surface in heights. Empty without inland water.
+    pub wet: Vec<f32> = []
+}
+
+/// Empty the rivers and raised lakes, leaving their beds.
+pub fn Heightfield.drain(mut h: Heightfield) {
+    for i in 0..h.wet.len() { h.heights[i] -= h.wet[i].max(0.0) }
+    h.wet.clear()
 }
 
 @derive(Copy)

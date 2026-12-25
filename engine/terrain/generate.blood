@@ -63,5 +63,6 @@ pub fn generate(c: Config) -> basalt.Heightfield needs { std.tasks.Tasks } fails
     }
     if c.erosion > 0 { incise(mut heights, c, dx, dz) }
     weather(mut heights, c, dx, dz)
-    basalt.Heightfield { width, height, dx, dz, sea: 0.0, heights }
+    let wet = if c.erosion > 0 { flow(mut heights, c, dx, dz) } else { Vec.new<f32>() }
+    basalt.Heightfield { width, height, dx, dz, sea: 0.0, heights, wet }
 }

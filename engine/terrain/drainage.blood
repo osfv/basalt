@@ -1,72 +1,24 @@
 namespace basalt.terrain
 
-@inline
-priv fn downslope(h: Vec<f32>, i: u64, j: u64, distance_inv: f32, mut dest: u64, mut slope: f32) {
-    let gradient = (h[i] - h[j]) * distance_inv
-    if gradient > slope {
-        dest = j
-        slope = gradient
-    }
-}
-
-// D8 runoff. Strictly downhill links form a directed acyclic graph. Each cell
-// passes its drainage area downstream when all its tributaries have arrived.
+// Cut channels along the routes that runoff takes to the sea, crossing any
+// hollow on the way. Each cell passes its area on after all its tributaries.
 priv fn incise(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) {
     let w = c.width
-    let n = h.len()
-    let x = 1.0 / dx
-    let z = 1.0 / dz
-    let d = 1.0 / (dx * dx + dz * dz).sqrt()
-    let dest = Vec.with_capacity<u32>(n)
-    let pending = Vec.filled<u8>(n, 0)
-    for row in 0..c.height {
-        for col in 0..w {
-            let i = row * w + col
-            let j = i
-            let slope: f32 = 0.0
-            if h[i] > 0.0 && col > 0 && col + 1 < w && row > 0 && row + 1 < c.height {
-                downslope(h, i, i - 1, x, mut j, mut slope)
-                downslope(h, i, i + 1, x, mut j, mut slope)
-                downslope(h, i, i - w, z, mut j, mut slope)
-                downslope(h, i, i + w, z, mut j, mut slope)
-                downslope(h, i, i - w - 1, d, mut j, mut slope)
-                downslope(h, i, i - w + 1, d, mut j, mut slope)
-                downslope(h, i, i + w - 1, d, mut j, mut slope)
-                downslope(h, i, i + w + 1, d, mut j, mut slope)
-                if i != j { pending[j] += 1 }
-            }
-            dest.push(j.to_u32())
-        }
-    }
-    let queue = Vec.with_capacity<u32>(n)
-    let area = Vec.filled<f32>(n, 1.0)
-    for i in 0..n {
-        if pending[i] == 0 { queue.push(i.to_u32()) }
-    }
-    let k: u64 = 0
-    while k < queue.len() {
-        let i = queue[k].to_u64()
-        let j = dest[i].to_u64()
-        if i != j {
-            area[j] += area[i]
-            pending[j] -= 1
-            if pending[j] == 0 { queue.push(j.to_u32()) }
-        }
-        k += 1
-    }
+    let routes = route(h, w, c.height, dx, dz)
+    let area = runoff(routes)
+    breach(mut h, routes, area, (0.001 * h.len().to_f32()).max(8.0), 0.03 * c.elevation)
 
     // Reuse the area buffer for incision. Working upstream lets each bed
     // use its downstream elevation after cutting, stopping above sea level.
     let depth = (dx * dz).sqrt() * 0.38
-    while k > 0 {
-        k -= 1
-        let i = queue[k].to_u64()
-        let j = dest[i].to_u64()
-        if i == j || area[i] < 4.0 {
+    for cell in routes.order {
+        let i = cell.to_u64()
+        let j = routes.dest[i].to_u64()
+        if i == j || area[i] < 4.0 || h[i] < routes.level[i] {
             area[i] = 0.0
             continue
         }
-        let drop = h[i] - (h[j] - area[j]).max(0.0)
+        let drop = (h[i] - (h[j] - area[j]).max(0.0)).max(0.0)
         let cut = depth * (area[i] - 3.0).sqrt()
         area[i] = cut.min(drop * 0.8)
     }

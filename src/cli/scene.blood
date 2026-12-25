@@ -77,6 +77,7 @@ priv fn build_scene(a: Args, cfg: basalt.Settings) -> basalt.Scene needs { std.t
     }
     let h = basalt.terrain.generate(config)?
     if a.sea is .Some(m) { h.sea = m }
+    if !cfg.water { h.drain() }
     basalt.height_scene(h, cfg, .Some(config))?
 }
 
