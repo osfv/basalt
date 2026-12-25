@@ -1,0 +1,41 @@
+namespace basalt
+
+// Height of the lowest camera position above solid ground. Water is no
+// obstacle at sea level, so the camera can still dive to the bed.
+priv fn hover(scene: Scene, x: f32, z: f32) -> f32 {
+    sample_ground(scene, x, z, true) + 0.0005 * scene.extent
+}
+
+/// Whether the camera has room at this point. Meshes have no ground to test.
+pub fn Scene.is_open(scene: Scene, p: Vec3) -> bool {
+    scene.grid.width == 0 || p.y >= hover(scene, p.x, p.z)
+}
+
+/// Move a camera without entering the ground. On contact it slides along the
+/// slope and loses only the speed that points into it. A camera that starts
+/// inside the ground moves freely until it is out.
+pub fn fly(scene: Scene, from: Vec3, to: Vec3, mut velocity: Vec3) -> Vec3 {
+    if !scene.is_open(from) || scene.grid.width == 0 { return to }
+    let travel = to.sub(from)
+    // Steps of half a cell cannot jump over a ridge between two samples. The
+    // limit covers the viewer's top speed over its longest frame.
+    let steps = (travel.length() / (0.5 * scene.grid.size)).ceil().clamp(1.0, 8192.0)
+    let step = travel.scale(1.0 / steps)
+    let p = from
+    for _i in 0..steps.to_u64() {
+        let q = p.add(step)
+        if q.y < hover(scene, q.x, q.z) {
+            let d = scene.grid.size
+            let normal = v3(
+                hover(scene, q.x - d, q.z) - hover(scene, q.x + d, q.z), 2.0 * d,
+                hover(scene, q.x, q.z - d) - hover(scene, q.x, q.z + d),
+            ).normalize()
+            step = step.sub(normal.scale(step.dot(normal).min(0.0)))
+            velocity = velocity.sub(normal.scale(velocity.dot(normal).min(0.0)))
+            q = p.add(step)
+            q.y = q.y.max(hover(scene, q.x, q.z))
+        }
+        p = q
+    }
+    p
+}

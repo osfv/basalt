@@ -1,0 +1,61 @@
+namespace basalt
+
+// Flat ground at 10 m west of the centre, then a cliff up to 90 m.
+priv fn cliff() -> Scene needs { std.tasks.Tasks } fails { Error } {
+    let heights = Vec.with_capacity<f32>(33 * 33)
+    for _z in 0..33u64 {
+        for x in 0..33u64 { heights.push(if x < 17 { 10.0 } else { 90.0 }) }
+    }
+    let h = Heightfield { width: 33, height: 33, dx: 10.0, dz: 10.0, sea: 0.0, heights }
+    height_scene(h, Settings {}, .None)?
+}
+
+test "a camera cannot enter the ground at any speed and slides along what it hits" {
+    provide { std.tasks.PoolTasks } {
+        let scene = cliff()?
+        let start = v3(-60.0, 40.0, 20.0)
+        for distance in [30.0f32, 120.0, 2560.0] {
+            let velocity = v3(distance, 0.0, 0.0)
+            let end = fly(scene, start, start.add(velocity), mut velocity)
+            assert scene.is_open(end)
+            if distance > 100.0 { assert velocity.x < distance }
+        }
+        // Glancing contact keeps the motion along the wall and off the floor.
+        let along = v3(60.0, 0.0, -60.0)
+        let end = fly(scene, start, start.add(along), mut along)
+        assert scene.is_open(end) && end.z < start.z - 50.0
+        assert along.z == -60.0
+        let landing = v3(20.0, -80.0, 0.0)
+        let floor = fly(scene, start, start.add(landing), mut landing)
+        // Contact is resolved to within one step of half a cell.
+        assert floor.y - hover(scene, floor.x, floor.z) < 5.0 && scene.is_open(floor)
+        assert landing.x == 20.0 && landing.y == 0.0
+    }
+}
+
+test "open air, diving and a camera already inside the ground move freely" {
+    provide { std.tasks.PoolTasks } {
+        let scene = cliff()?
+        let speed = v3(5.0, 0.0, 0.0)
+        let high = v3(-60.0, 200.0, 0.0)
+        assert fly(scene, high, v3(60.0, 200.0, 0.0), mut speed).sub(v3(60.0, 200.0, 0.0)).length() < 0.001
+        let buried = v3(60.0, 20.0, 0.0)
+        assert fly(scene, buried, v3(-60.0, 5.0, 0.0), mut speed) == v3(-60.0, 5.0, 0.0)
+        assert speed == v3(5.0, 0.0, 0.0)
+        // The sea surface itself is not solid.
+        let lake = test_landscape(16, 16, Settings {})?
+        let b = lake.scene.bounds
+        let bed = b.lo
+        for i in 0..80u64 {
+            for j in 0..80u64 {
+                let x = mix(b.lo.x, b.hi.x, i.to_f32() / 79.0)
+                let z = mix(b.lo.z, b.hi.z, j.to_f32() / 79.0)
+                let y = lake.scene.ground(x, z)
+                if (i == 0 && j == 0) || y < bed.y { bed = v3(x, y, z) }
+            }
+        }
+        let above = v3(bed.x, 100.0, bed.z)
+        let end = fly(lake.scene, above, v3(bed.x, -1000.0, bed.z), mut speed)
+        assert end.y < lake.scene.sea && lake.scene.is_open(end)
+    }
+}
