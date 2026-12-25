@@ -7,6 +7,10 @@
   level. The same seed gives different relief from 1.1.0 along its valleys.
 - Give free flight momentum that feels the same at any frame rate. The camera
   slides along terrain instead of passing through it.
+- Keep the shape of distant rock formations. Groups of spires beyond the main
+  map no longer merge into one dome until the camera comes close.
+- Smooth jagged edges in the viewer and enlarge the picture without blocks when
+  the window is bigger than the render size. Exports are unchanged.
 - Move the water. Ripples drift with the wind above and below the surface, and
   cinematic exports loop without a seam. Stills are unchanged.
 - Pause the water with **T**. The viewer now keeps drawing moving water at up

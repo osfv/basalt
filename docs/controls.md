@@ -49,15 +49,15 @@ keys and pauses playback. Click again to resume mouse control.
 | P | Save the current frame to a PNG in the working directory |
 
 Resizing changes the camera aspect ratio. The requested resolution caps
-the internal render size. Windows scales the completed frame to the client
-area. **Tab** shows the actual render size, frame time, visible and culled
+the internal render size. The viewer softens jagged edges in the shaded view
+and enlarges the frame smoothly to the client area. **Tab** shows the actual render size, frame time, visible and culled
 triangles, terrain grid, active level of detail, process working set and
 camera settings.
 
 **P** saves the selected visualization at the full viewport resolution, including
 wireframe and diagnostic modes. Files use `basalt-<timestamp>.png`, with a
-numeric suffix if the name exists. Controls, statistics and notifications
-stay out of screenshots and cinematic exports.
+numeric suffix if the name exists. Edge smoothing, controls, statistics and
+notifications stay out of screenshots and cinematic exports.
 
 Water keeps moving while you rest, at up to 30 FPS. Only the
 water shading is repeated until the camera moves. The

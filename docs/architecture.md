@@ -164,8 +164,8 @@ flight remains unconstrained. OBJ meshes have no heightfield clearance test.
 Only the [viewer](../src/viewer/) binds Win32. Each raw mouse count rotates
 the camera by a fixed angle. Translation during turns uses the heading
 halfway through the frame. Losing focus clears pending input. The viewer
-scales the completed top-down DIB onto a reusable GDI bitmap with
-`StretchDIBits`, adds any visible overlays and copies the result to the
+[softens edges and enlarges](../src/viewer/smooth.blood) the frame, copies the
+top-down DIB onto a reusable GDI bitmap with `StretchDIBits`, adds any visible overlays and copies the result to the
 window in one [`BitBlt`](https://learn.microsoft.com/en-us/windows/win32/dwm/bestpractices-ovw).
 PNGs always read the engine framebuffer. Closing the window or exiting
 after an error releases capture and disposes of window and drawing resources.
