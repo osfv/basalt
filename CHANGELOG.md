@@ -8,7 +8,8 @@
 - Give free flight momentum that feels the same at any frame rate. The camera
   slides along terrain instead of passing through it.
 - Keep the shape of distant rock formations. Groups of spires beyond the main
-  map no longer merge into one dome until the camera comes close.
+  map no longer merge into one dome until the camera comes close, and thin
+  peaks keep their tips until the difference is about two pixels on High.
 - Smooth jagged edges in the viewer and enlarge the picture without blocks when
   the window is bigger than the render size. Exports are unchanged.
 - Move the water. Ripples drift with the wind above and below the surface, and
