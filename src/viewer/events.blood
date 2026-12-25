@@ -7,6 +7,7 @@ priv struct Session {
     saved: Option<Windowed> = .None
     screenshot: bool = false
     reset_time: bool = true
+    water: bool = true
 }
 
 priv fn navigation(extent: f32, cinematic: bool) -> Navigation {
@@ -29,6 +30,10 @@ priv fn shortcut(mut session: Session, mut engine: basalt.Engine, key: u64) {
         VK_F5 => engine.mode = .Depth
         VK_F6 => engine.mode = .Elevation
         'P' => session.screenshot = true
+        'T' => {
+            session.water = !session.water
+            notify(mut session.hud, if session.water { "Water moving" } else { "Water paused" })
+        }
         'O' => {
             session.input = Input {}
             toggle_orbit(mut session.nav, mut engine.camera, engine.focus, engine.extent)

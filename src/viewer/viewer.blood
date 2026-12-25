@@ -41,6 +41,19 @@ priv fn idle(session: Session) -> bool {
         && session.hud.overlay != .Stats && session.hud.remaining <= 0.0
 }
 
+// Moving water keeps the view alive between inputs. Other modes and dry
+// scenes can still wait indefinitely.
+priv fn ripples(engine: basalt.Engine, session: Session) -> bool {
+    session.water && engine.scene.water && engine.mode == .Shaded
+}
+
+// Milliseconds left in a 30 FPS frame. The lake does not need every core
+// while nobody is flying.
+priv fn rest(spent: u64) -> u32 {
+    let budget: u64 = 33_000_000
+    ((budget - std.num.min(spent, budget)) / 1_000_000).to_u32()
+}
+
 priv fn update_view(mut engine: basalt.Engine, mut session: Session, mut scale: Adaptive,
     bounds: (u64, u64), duration: f32, seconds: f32, active: bool) {
     let restart = session.reset_time || !active
@@ -49,6 +62,7 @@ priv fn update_view(mut engine: basalt.Engine, mut session: Session, mut scale: 
         if !restart { sample(mut session.hud, seconds) }
         let dt: f32 = if restart { 0.0 } else { seconds.min(0.25) }
         advance(mut engine, mut session, duration, dt)
+        if session.water { basalt.flow(mut engine, dt) }
     }
     session.reset_time = !active
     let moving = prior.position != engine.camera.position || prior.yaw != engine.camera.yaw
@@ -123,6 +137,14 @@ priv fn view_loop(mut engine: basalt.Engine, handle: u64, options: Options)
         present(handle, mut display, engine, client, session.hud, session.nav)?
         // A still landscape need not occupy all cores while waiting for input.
         if Win.focus() != handle || (!had_input && idle(session) && scale.level == FULL_SCALE) {
+            if Win.focus() == handle && ripples(engine, session) {
+                let pause = rest(std.sys.Clock.now() - now)
+                // Any input ends the wait early. 0x04ff is QS_ALLINPUT.
+                if pause > 0 && Win.wait_for(0, 0, 0, pause, 0x04ff) == std.u32.MAX {
+                    fail failed("MsgWaitForMultipleObjects")
+                }
+                continue
+            }
             session.reset_time = true
             if Win.wait() == 0 { fail failed("WaitMessage") }
         }

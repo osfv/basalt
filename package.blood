@@ -12,7 +12,7 @@ Package {
             "basalt_window_proc", "GetModuleHandleW", "GetLastError", "RegisterClassExA",
             "UnregisterClassA", "CreateWindowExA", "DestroyWindow", "LoadCursorA",
             "DefWindowProcA", "PostQuitMessage", "PeekMessageA", "DispatchMessageA",
-            "WaitMessage", "GetClientRect", "GetWindowPlacement", "SetWindowPlacement",
+            "WaitMessage", "MsgWaitForMultipleObjects", "GetClientRect", "GetWindowPlacement", "SetWindowPlacement",
             "MonitorFromWindow", "GetMonitorInfoA", "SetWindowLongPtrA", "SetWindowPos",
             "AdjustWindowRectExForDpi", "GetDpiForSystem", "GetDpiForWindow", "ShowWindow",
             "IsWindow", "IsIconic", "GetFocus", "RegisterRawInputDevices", "GetRawInputData",

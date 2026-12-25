@@ -109,3 +109,24 @@ test "a hidden viewer presents, restores fullscreen and clears stale input on fo
         assert !poll(handle, mut session, mut engine)?
     }
 }
+
+test "water drifts only while enabled and idle frames leave time to rest" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false), reset_time: false }
+        let scale = Adaptive { enabled: false }
+        engine.scene.water = true
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.1, true)
+        let tide = engine.tide
+        assert tide > 0.0 && ripples(engine, session)
+        shortcut(mut session, mut engine, 'T')
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.1, true)
+        assert engine.tide == tide && !ripples(engine, session)
+        shortcut(mut session, mut engine, 'T')
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.1, false)
+        assert engine.tide == tide
+        engine.mode = .Depth
+        assert !ripples(engine, session)
+    }
+    assert rest(0) == 33 && rest(10_000_000) == 23 && rest(40_000_000) == 0
+}

@@ -161,7 +161,7 @@ priv fn statistics(dc: u64, scale: f32, hud: Hud, nav: Navigation, engine: basal
 }
 
 priv fn binding(p: Panel, row: i32, key: str, action: str) needs { Win, Gdi } fails { basalt.Error } {
-    let y = 44 + row * 22
+    let y = 42 + row * 21
     put(p, 16, y, key, MUTED)?
     put(p, 132, y, action, INK)?
 }
@@ -193,6 +193,7 @@ priv fn controls(dc: u64, geometry: Layout) needs { Win, Gdi } fails { basalt.Er
     binding(q, 5, "F5", "Depth")?
     binding(q, 6, "F6", "Elevation")?
     binding(q, 7, "P", "Save PNG")?
-    binding(q, 8, "Esc", "Release or exit")?
-    binding(q, 9, "F1", "Close controls")?
+    binding(q, 8, "T", "Pause water")?
+    binding(q, 9, "Esc", "Release or exit")?
+    binding(q, 10, "F1", "Close controls")?
 }
