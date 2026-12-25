@@ -65,7 +65,7 @@ back of an open mesh. Use the [controls](controls.md) to reset the camera.
 | `--erosion N` | Number of thermal passes, 0 to 64. Default 4. Zero also skips runoff carving. |
 | `--smoothing N` | Blend toward the final smoothed surface, 0 to 1. Default 0.12. |
 | `--sea M` | Water elevation in metres. Generated terrain defaults to 0. |
-| `--no-water` | Reveal the bed and ignore water when framing the camera. |
+| `--no-water` | Reveal the beds of seas, rivers and lakes and ignore water when framing the camera. |
 | `--time NAME` | `dawn`, `noon`, `golden`, `dusk` or `night`. `golden-hour` and `sunset` are aliases for golden hour and dusk. |
 | `--sun-azimuth DEG` | Direction toward the light, clockwise from north, −360° to 360°. |
 | `--sun-altitude DEG` | Light elevation above the horizon, 0° to 90°. |

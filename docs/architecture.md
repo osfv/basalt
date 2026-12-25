@@ -55,10 +55,17 @@ projection helpers and reciprocal depth test unchanged.
 
 [Terrain generation](../engine/terrain/) evaluates seeded gradient noise,
 warped frequency bands and ridges in world coordinates. Each preset has a
-different large-scale landform. With erosion enabled, each cell drains
-toward its steepest lower neighbour. Accumulated catchment area determines
-incision. Thermal passes transfer material between adjacent samples, then
-an optional smoothing pass softens the surface.
+different large-scale landform. With erosion enabled, a flood from the sea and
+the grid border finds the lowest exit of every hollow. Each cell then drains
+toward its steepest lower neighbour or that exit, and accumulated catchment
+area determines incision. Thermal passes transfer material between adjacent
+samples, then an optional smoothing pass softens the surface.
+
+[Rivers](../engine/terrain/rivers.blood) follow the finished surface. Streams cut
+through shallow hollows and leave lakes in deep ones. Their width grows with
+the square root of the catchment. Wet cells store the water surface as their
+height and keep the depth separately, so the terrain mesh draws the water and
+[shading](../engine/world/stream.blood) adds the bed, ripples and reflections.
 
 Generated worlds continue beyond the requested grid with progressively
 wider cells. The centre retains its original elevations and sample spacing.

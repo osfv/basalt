@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add connected rivers and lakes to generated terrain. Runoff now crosses every
+  hollow, streams widen as they join, and deep hollows hold lakes above sea
+  level. The same seed gives different relief from 1.1.0 along its valleys.
 - Move the water. Ripples drift with the wind above and below the surface, and
   cinematic exports loop without a seam. Stills are unchanged.
 - Pause the water with **T**. The viewer now keeps drawing moving water at up
