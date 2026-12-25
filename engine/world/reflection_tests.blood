@@ -1,0 +1,22 @@
+namespace basalt
+
+// Rows below the waterline are clipped away in the mirrored view. A lookup
+// at the bank must not blend them with the last row of land.
+test "a reflection at the shoreline reads only the bank above it" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(64, 36, Settings {})?
+        let v = view_for(e)
+        let bank = reflection_target(16, 32, .Low, true, 0)
+        bank.active = true
+        bank.matrix.a = Vec4 { x: 1.0 }
+        bank.matrix.b = Vec4 { y: 1.0 }
+        bank.matrix.d = Vec4 { z: -1.0 }
+        for s in mut bank.buffer.samples { s = Sample { depth: 0.001, color: v3(0.02, 0.03, 0.04) } }
+        let ray = v3(0.0, 0.0, -1.0)
+        let p = v3(v.eye.x, v.sea, v.eye.z)
+        let expected = reflected_color(bank, e.scene, v, p, ray, ray, e.maps)
+        for i in 16..32u64 { bank.buffer.samples[i] = Sample {} }
+        assert bank.buffer.width == 4 && bank.buffer.height == 8
+        assert reflected_color(bank, e.scene, v, p, ray, ray, e.maps) == expected
+    }
+}

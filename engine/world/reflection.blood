@@ -101,7 +101,10 @@ priv fn reflected_color(mirror: Reflection, scene: Scene, v: View, p: Vec3, ray:
         if reflect_ground(scene, v, p, ray) is .Some(land) { return land.scale(0.88) }
         return sky_glint(v.light, reflected, maps)
     }
-    let (sample, alpha) = mirror_sample(mirror, u, z)
+    // The image is coarser than the frame, and its clip plane removes the bank
+    // below the water. Read one texel higher so that filtering at the shore
+    // cannot reach through that gap to the sky or a distant range.
+    let (sample, alpha) = mirror_sample(mirror, u, z - 1.0 / mirror.buffer.height.to_f32())
     if alpha <= 0.0001 { return sky_glint(v.light, reflected, maps) }
     // A sky texel has zero reciprocal depth. Interpolate only the covered
     // texels or a shoreline will inherit the sky's infinite viewing distance.
