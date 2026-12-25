@@ -4,6 +4,7 @@ namespace basalt.imports
 // Each index fits in 21 bits, so a corner fits into one ordered-map key.
 priv const MAX_VERTICES: u64 = 2_097_151
 priv const MAX_FACES: u64 = 4_194_304
+priv const MAX_CORNERS: u64 = 256
 
 @derive(Copy)
 priv struct Corner {
@@ -53,8 +54,11 @@ priv fn corner(obj: Obj, word: str) -> Corner fails { basalt.Error } {
     Corner { position, uv, normal }
 }
 
-priv fn add_corner(mut obj: Obj, v: Corner, area: basalt.Vec3) fails { basalt.Error } {
+priv fn add_normal(mut obj: Obj, v: Corner, area: basalt.Vec3) {
     if v.normal == 0 { obj.generated[v.position] = obj.generated[v.position].add(area) }
+}
+
+priv fn add_corner(mut obj: Obj, v: Corner) fails { basalt.Error } {
     let key = (v.position << 42) | (v.uv << 21) | v.normal
     if obj.lookup.get_cloned(key) is .Some(i) {
         obj.indices.push(i)
@@ -68,17 +72,55 @@ priv fn add_corner(mut obj: Obj, v: Corner, area: basalt.Vec3) fails { basalt.Er
 }
 
 priv fn face(mut obj: Obj, words: Vec<view str>) fails { basalt.Error } {
-    if words.len() != 4 { fail invalid("triangulate OBJ faces before importing") }
-    if obj.indices.len() >= 3 * MAX_FACES { fail invalid("too many OBJ faces") }
+    if words.len() < 4 { fail invalid("an OBJ face needs at least three corners") }
+    if words.len() > 4 { return polygon(mut obj, words)? }
     let a = corner(obj, words[1])?
     let b = corner(obj, words[2])?
     let c = corner(obj, words[3])?
     let origin = obj.positions[a.position]
     let area = obj.positions[b.position].sub(origin).cross(obj.positions[c.position].sub(origin))
     if (area == basalt.Vec3 {}) { return }
-    add_corner(mut obj, a, area)?
-    add_corner(mut obj, b, area)?
-    add_corner(mut obj, c, area)?
+    add_normal(mut obj, a, area)
+    add_normal(mut obj, b, area)
+    add_normal(mut obj, c, area)
+    add_triangle(mut obj, a, b, c)?
+}
+
+priv fn add_triangle(mut obj: Obj, a: Corner, b: Corner, c: Corner) fails { basalt.Error } {
+    if obj.indices.len() >= 3 * MAX_FACES { fail invalid("too many OBJ faces") }
+    add_corner(mut obj, a)?
+    add_corner(mut obj, b)?
+    add_corner(mut obj, c)?
+}
+
+// Every corner receives the area vector of the whole polygon. The choice of
+// diagonals then has no effect on smooth normals.
+priv fn polygon(mut obj: Obj, words: Vec<view str>) fails { basalt.Error } {
+    let n = words.len() - 1
+    if n > MAX_CORNERS { fail invalid("OBJ face has more than $MAX_CORNERS corners") }
+    let corners = Vec.with_capacity<Corner>(n)
+    let points = Vec.with_capacity<basalt.Vec3>(n)
+    for i in 1..=n {
+        let v = corner(obj, words[i])?
+        corners.push(v)
+        points.push(obj.positions[v.position])
+    }
+    let area = basalt.Vec3 {}
+    for i in 2..n {
+        area = area.add(points[i - 1].sub(points[0]).cross(points[i].sub(points[0])))
+    }
+    if (area == basalt.Vec3 {}) { return }
+    for v in corners { add_normal(mut obj, v, area) }
+    let triangles = triangulate(points, area)
+    let i: u64 = 0
+    while i < triangles.len() {
+        let a = triangles[i]
+        let b = triangles[i + 1]
+        let c = triangles[i + 2]
+        let part = points[b].sub(points[a]).cross(points[c].sub(points[a]))
+        if !(part == basalt.Vec3 {}) { add_triangle(mut obj, corners[a], corners[b], corners[c])? }
+        i += 3
+    }
 }
 
 priv fn obj_line(mut obj: Obj, line: view str) fails { basalt.Error } {
@@ -139,7 +181,7 @@ priv fn obj_mesh(text: str) -> basalt.Mesh fails { basalt.Error } {
     basalt.Mesh { vertices, indices: obj.indices }
 }
 
-/// Load a triangle OBJ in its own coordinate system. Talus exports X east,
+/// Load a polygonal OBJ in its own coordinate system. Talus exports X east,
 /// Y up and Z south in meters. Each UV or normal seam gets distinct vertices.
 pub fn load_mesh(path: str, opts: Options) -> basalt.Mesh needs { std.sys.Fs } fails { basalt.Error } {
     if opts.width != 0 || opts.height != 0 || !opts.metadata.is_empty() || opts.offset.is_some()

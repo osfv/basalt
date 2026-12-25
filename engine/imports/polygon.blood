@@ -1,0 +1,72 @@
+namespace basalt.imports
+
+@derive(Copy)
+priv struct Flat {
+    x: f64
+    y: f64
+}
+
+@inline
+priv fn turn(a: Flat, b: Flat, c: Flat) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+// Drop the dominant axis of the area vector. The remaining pair is ordered
+// so that the polygon always runs counterclockwise.
+priv fn flatten(points: [basalt.Vec3], area: basalt.Vec3) -> Vec<Flat> {
+    let x = area.x.abs()
+    let y = area.y.abs()
+    let z = area.z.abs()
+    let output = Vec.with_capacity<Flat>(points.len())
+    for p in points {
+        let (u, v, positive) = if z >= x && z >= y { (p.x, p.y, area.z > 0.0) }
+            else if x >= y { (p.y, p.z, area.x > 0.0) }
+            else { (p.z, p.x, area.y > 0.0) }
+        let a = u.to_f64()
+        let b = v.to_f64()
+        output.push(if positive { Flat { x: a, y: b } } else { Flat { x: b, y: a } })
+    }
+    output
+}
+
+// Points on the border block an ear too, unless they coincide with a corner.
+// Exporters bridge a hole by visiting the same position twice.
+priv fn is_ear(flat: [Flat], ring: [u64], i: u64) -> bool {
+    let n = ring.len()
+    let a = flat[ring[(i + n - 1) % n]]
+    let b = flat[ring[i]]
+    let c = flat[ring[(i + 1) % n]]
+    if turn(a, b, c) <= 0.0 { return false }
+    for k in ring {
+        let p = flat[k]
+        if (p.x == a.x && p.y == a.y) || (p.x == b.x && p.y == b.y) || (p.x == c.x && p.y == c.y) { continue }
+        if turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0 { return false }
+    }
+    true
+}
+
+/// Clip ears from a simple polygon, convex or concave. The result lists corner
+/// numbers in the original winding. A self-intersecting outline has no
+/// unique interior, so any part without an ear becomes a fan.
+priv fn triangulate(points: [basalt.Vec3], area: basalt.Vec3) -> Vec<u64> {
+    let flat = flatten(points, area)
+    let ring = Vec.with_capacity<u64>(points.len())
+    for i in 0..points.len() { ring.push(i) }
+    let output = Vec.with_capacity<u64>(3 * (points.len() - 2))
+    while ring.len() > 3 {
+        let n = ring.len()
+        // Starting at the second corner fans a convex face from its first.
+        let ear: u64 = 1
+        let tried: u64 = 0
+        while tried < n && !is_ear(flat, ring, ear) {
+            ear = (ear + 1) % n
+            tried += 1
+        }
+        output.push(ring[(ear + n - 1) % n])
+        output.push(ring[ear])
+        output.push(ring[(ear + 1) % n])
+        let _ = ring.remove(ear) catch { std.NotFound { .. } => break }
+    }
+    for k in ring { output.push(k) }
+    output
+}
