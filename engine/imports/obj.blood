@@ -205,7 +205,7 @@ priv fn obj_mesh(text: str) -> basalt.Mesh fails { basalt.Error } {
 /// Y up and Z south in meters. Each UV or normal seam gets distinct vertices.
 pub fn load_mesh(path: str, opts: Options) -> basalt.Mesh needs { std.sys.Fs } fails { basalt.Error } {
     if opts.width != 0 || opts.height != 0 || !opts.metadata.is_empty() || opts.offset.is_some()
-        || opts.elevation.is_some() || opts.sea.is_some() || opts.spacing.is_some() {
+        || opts.units == .Metres || opts.elevation.is_some() || opts.sea.is_some() || opts.spacing.is_some() {
         fail invalid("heightmap dimensions and scale options do not apply to OBJ vertices")
     }
     let bytes = read_file(path, 268_435_456)?

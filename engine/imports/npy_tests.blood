@@ -16,12 +16,12 @@ test "NPY reads NumPy row order and keeps float32 mantissa bits" {
     let header = "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }"
     let bytes = npy_fixture(1, header)
     for i in 0..6 { bytes.push_u32_le(0x3f00_0000 + i.to_u32()) }
-    let grid = npy_samples(bytes)?
+    let grid = npy_samples(bytes, .Normalized)?
     assert grid.width == 3 && grid.height == 2
     for i in 0..6 { assert grid.values[i].to_bits() == 0x3f00_0000 + i.to_u32() }
-    for i in 0..bytes.len() { assert (try npy_samples(bytes[0..i])).is_err() }
+    for i in 0..bytes.len() { assert (try npy_samples(bytes[0..i], .Normalized)).is_err() }
     bytes.push(0)
-    assert (try npy_samples(bytes)).is_err()
+    assert (try npy_samples(bytes, .Normalized)).is_err()
 }
 
 test "NPY v2 and v3 reorder big-endian Fortran samples" {
@@ -29,7 +29,7 @@ test "NPY v2 and v3 reorder big-endian Fortran samples" {
     for version in 2..4 {
         let bytes = npy_fixture(version.to_u8(), header)
         for i in 0..6 { bytes.push_u32_be((i.to_f32() * 0.125).to_bits()) }
-        let grid = npy_samples(bytes)?
+        let grid = npy_samples(bytes, .Normalized)?
         assert grid.values[0] == 0.0 && grid.values[1] == 0.25 && grid.values[2] == 0.5
         assert grid.values[3] == 0.125 && grid.values[4] == 0.375 && grid.values[5] == 0.625
     }
@@ -50,12 +50,31 @@ test "Talus NPY rejects nonfinite and unnormalized samples" {
     for v in values {
         let bytes = npy_fixture(1, "{'descr':'<f4','shape':(2,2),'fortran_order':False}")
         for _ in 0..4 { bytes.push_u32_le(v.to_bits()) }
-        assert (try npy_samples(bytes)).is_err()
+        assert (try npy_samples(bytes, .Normalized)).is_err()
     }
 }
 
 test "NPY rejects multibyte syntax without slicing through a UTF-8 character" {
     let bad = npy_fixture(3, "山")
-    assert (try npy_samples(bad)).is_err()
+    assert (try npy_samples(bad, .Normalized)).is_err()
     assert (try npy_layout("{'shape'： (2,3), 'descr': '<f4', 'fortran_order': True}")).is_err()
+}
+
+test "metric NPY keeps absolute elevations and takes only spacing and sea from metadata" {
+    let bytes = npy_fixture(1, "{'descr':'<f4','shape':(2,2),'fortran_order':False}")
+    for v in [-12.5f32, 0.0, 850.25, 4807.0] { bytes.push_u32_le(v.to_bits()) }
+    assert (try npy_samples(bytes, .Normalized)).is_err()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("dem.npy", bytes)?
+        let h = load_grid("dem.npy", Options { units: .Metres, spacing: .Some(30.0) })?
+        assert h.heights[0] == -12.5 && h.heights[2] == 850.25 && h.heights[3] == 4807.0
+        assert h.sea == 0.0 && h.dx == 30.0
+        let raised = load_grid("dem.npy", Options { units: .Metres, offset: .Some(100.0), sea: .Some(5.0) })?
+        assert raised.heights[0] == 87.5 && raised.sea == 5.0
+        assert (try load_grid("dem.npy", Options { units: .Metres, elevation: .Some(10.0) })).is_err()
+        assert (try load_grid("dem.png", Options { units: .Metres })).is_err()
+        std.sys.write_text("dem.json", "{\"cell_size_m\": 10, \"max_height_m\": 9500, \"sea_level_m\": 3}")?
+        let scaled = load_grid("dem.npy", Options { units: .Metres })?
+        assert scaled.dx == 10.0 && scaled.sea == 3.0 && scaled.heights[3] == 4807.0
+    }
 }

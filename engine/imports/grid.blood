@@ -1,5 +1,10 @@
 namespace basalt.imports
 
+/// The meaning of NPY samples. Talus normalizes them over the elevation range.
+/// Metres are absolute elevations, as in most survey data.
+@derive(Copy, Eq)
+pub enum Units { Normalized, Metres }
+
 /// Width and height describe raw samples. Use zero for both to take the size from the file or metadata.
 /// Explicit scale overrides use meters, including an additive offset at normalized height zero.
 pub struct Options {
@@ -10,6 +15,7 @@ pub struct Options {
     pub elevation: Option<f32> = .None
     pub sea: Option<f32> = .None
     pub spacing: Option<f32> = .None
+    pub units: Units = .Normalized
 }
 
 priv const MAX_SAMPLES: u64 = 4_198_401
@@ -78,6 +84,7 @@ priv fn to_heightfield(move samples: Samples, info: Metadata, opts: Options) -> 
         fail invalid("grid dimensions ${width}x$height conflict with --size or Talus metadata")
     }
     let dx = spacing(width, height, info, opts)?
+    if opts.units == .Metres { return metric_heightfield(width, height, move values, dx, info, opts)? }
     let default_span: f64 = if info.legacy { 1200.0 } else { 9500.0 }
     let earth = (info.span ?? default_span) == 9500.0
     let low = info.minimum ?? (if earth { -500.0 } else { 0.0 })
@@ -111,7 +118,22 @@ priv fn to_heightfield(move samples: Samples, info: Metadata, opts: Options) -> 
     basalt.Heightfield { width, height, dx, dz: dx, sea, heights: values }
 }
 
-/// Load a grayscale PNG, little-endian uint16 RAW/R16, or normalized float32 NPY.
+// The samples already carry the vertical scale. A sidecar can still supply
+// the spacing and an absolute sea level.
+priv fn metric_heightfield(width: u64, height: u64, move values: Vec<f32>, dx: f32, info: Metadata, opts: Options)
+    -> basalt.Heightfield fails { basalt.Error }
+{
+    let base = (opts.offset ?? 0.0).to_f64()
+    let sea = opts.sea ?? (info.sea_m ?? 0.0).to_f32()
+    if !(sea.abs() <= 100_000_000.0) { fail invalid("invalid sea level in meters") }
+    for value in mut values {
+        value = (base + value.to_f64()).to_f32()
+        if !(value.abs() <= 100_000_000.0) { fail invalid("elevation is outside the supported range") }
+    }
+    basalt.Heightfield { width, height, dx, dz: dx, sea, heights: values }
+}
+
+/// Load a grayscale PNG, little-endian uint16 RAW/R16, or float32 NPY.
 /// Use matching Talus JSON when available. Preserve physical units and row order.
 pub fn load_grid(path: str, opts: Options) -> basalt.Heightfield needs { std.sys.Fs } fails { basalt.Error } {
     let extension = std.path.extension_in(std.path.host_flavor(), path) catch {
@@ -123,13 +145,17 @@ pub fn load_grid(path: str, opts: Options) -> basalt.Heightfield needs { std.sys
         "npy" => "npy",
         _ => fail invalid("unsupported heightmap format. Use PNG, R16, RAW or NPY"),
     }
+    if opts.units == .Metres {
+        if format != "npy" { fail invalid("--units metres applies to NPY heightmaps") }
+        if opts.elevation.is_some() { fail invalid("--elevation cannot rescale heights already in metres") }
+    }
     if opts.width != 0 || opts.height != 0 { validate_size(opts.width, opts.height)? }
     let info = metadata(path, opts, format)?
     let data = read_file(path, 67_108_864)?
     let samples = if format == "png16" {
         png_samples(data.view_of())?
     } else if format == "npy" {
-        npy_samples(data.view_of())?
+        npy_samples(data.view_of(), opts.units)?
     } else {
         let w = if opts.width == 0 { info.width } else { opts.width }
         let h = if opts.height == 0 { info.height } else { opts.height }
