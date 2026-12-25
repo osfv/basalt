@@ -52,3 +52,35 @@ test "moving water changes the lake alone and matches in serial and parallel" {
         assert e.frame.pixels == dry
     }
 }
+
+test "refreshing the water matches a full render and follows every other change" {
+    provide { std.tasks.PoolTasks } {
+        let a = test_landscape(171, 97, Settings {})?
+        let b = test_landscape(171, 97, Settings {})?
+        refresh(mut a)
+        render(mut b)
+        assert a.frame.pixels == b.frame.pixels
+        for step in 0..9u64 {
+            alter(mut a, step)
+            alter(mut b, step)
+            refresh(mut a)
+            render(mut b)
+            assert a.frame.pixels == b.frame.pixels
+            assert a.stats.visible == b.stats.visible
+        }
+    }
+}
+
+priv fn alter(mut e: Engine, step: u64) {
+    match step {
+        0 => e.tide = 0.2
+        1 => e.tide = 0.7
+        2 => e.camera.position.x += 40.0
+        3 => e.mode = .Normals
+        4 => e.mode = .Shaded
+        5 => resize(mut e, 99, 61)
+        6 => e.tide = 0.4
+        7 => e.camera.position.y = -20.0
+        _ => e.tide = 0.9
+    }
+}

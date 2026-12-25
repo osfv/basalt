@@ -22,6 +22,8 @@ pub struct Engine {
     priv mirror: Reflection
     priv maps: Patterns
     priv curve: Vec<u8>
+    // The view held in the sample and mirror buffers, if any.
+    priv drawn: Option<(Camera, Mode)>
 }
 
 priv fn blank_frame(width: u64, height: u64) -> Frame {
@@ -58,7 +60,7 @@ pub fn engine(move scene: Scene, settings: Settings, width: u64, height: u64) ->
         tide: 0.0, period: WATER_PERIOD
         frame: blank_frame(width, height), stats: Stats {}, grid_width, grid_height
         settings, buffer: Raster.new(width * n, height * n)
-        maps: patterns(settings.seed), curve: transfer_table()
+        maps: patterns(settings.seed), curve: transfer_table(), drawn: .None
     }
 }
 
@@ -67,6 +69,7 @@ pub fn resize(mut e: Engine, width: u64, height: u64)
 {
     if e.frame.width == width && e.frame.height == height { return }
     let n = e.settings.samples
+    e.drawn = .None
     e.frame = blank_frame(width, height)
     e.mirror = reflection_target(width, height, e.settings.quality, e.scene.water, e.batches.len())
     e.buffer = Raster.new(width * n, height * n)
@@ -121,6 +124,31 @@ priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [
         }
         let color = sum.scale(1.0 / (n * n).to_f32())
         pixels[x] = resolve_pixel(v, color, curve)
+    }
+}
+
+// Shade again only where the surface is visible from above. The test repeats
+// the one in shade. Every other pixel keeps its value from the last frame.
+priv fn ripple_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [Sample], mirror: Reflection, maps: Patterns, curve: [u8]) {
+    let start = v.forward.add(v.up.scale(y.to_f32()))
+    let row = y * pixels.len()
+    for x in 0..pixels.len() {
+        let ray = start.add(v.right.scale(x.to_f32()))
+        if ray.y >= -1e-6 { continue }
+        let s = samples[row + x]
+        let t = if s.depth == 0.0 { std.f32.INFINITY } else { 1.0 / s.depth }
+        if (v.sea - v.eye.y) / ray.y >= t { continue }
+        pixels[x] = resolve_pixel(v, shade(scene, mirror, v, ray, s, maps), curve)
+    }
+}
+
+priv fn resolve_ripples(mut frame: Frame, scene: Scene, v: View, samples: [Sample], mirror: Reflection, maps: Patterns, curve: [u8])
+    needs { std.tasks.Tasks }
+{
+    let width = frame.width
+    let pixels = frame.pixels.slice_mut(0, width * frame.height)
+    std.tasks.par_for_chunks_mut(mut pixels, width) { y, mut row =>
+        ripple_row(mut row, scene, y, v, samples, mirror, maps, curve)
     }
 }
 
@@ -207,6 +235,7 @@ pub fn render_frame(mut e: Engine) -> Timings needs { std.tasks.Tasks } {
     else { draw_scene(mut e.buffer, Texture.empty(), e.mode == .Wireframe, e.settings.serial, e.batches) }
     let drawn = std.perf.now_ns()
     e.stats = e.buffer.stats
+    e.drawn = .Some((c, e.mode))
     let v = view_for(e)
     resolve(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve, e.settings)
     Timings {
@@ -218,6 +247,20 @@ pub fn render_frame(mut e: Engine) -> Timings needs { std.tasks.Tasks } {
 /// Render exactly one frame. The camera and scene are independent of any desktop surface.
 pub fn render(mut e: Engine) needs { std.tasks.Tasks } {
     let _ = render_frame(mut e)
+}
+
+/// Render a frame in which only the water has moved. The terrain and mirror
+/// samples from the last frame still apply unless the camera, mode or size
+/// changed, in which case this renders everything.
+pub fn refresh(mut e: Engine) needs { std.tasks.Tasks } {
+    if e.drawn is .Some((camera, mode)) && camera == e.camera && mode == e.mode {
+        let v = view_for(e)
+        if e.settings.samples == 1 && !e.settings.serial && v.water && v.mode == .Shaded && v.eye.y > v.sea {
+            resolve_ripples(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve)
+        } else {
+            resolve(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve, e.settings)
+        }
+    } else { render(mut e) }
 }
 
 pub fn capture(e: Engine, path: str) needs { std.sys.Fs } fails { Error } {
