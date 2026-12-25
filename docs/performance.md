@@ -116,7 +116,8 @@ comparison above to isolate the current cost of parallelism.
 the geometry. Workers prepare batches, rasterize exclusive 8 to 24-row strips
 and resolve disjoint rows. The renderer reuses geometry storage, depth,
 colour and bin buffers. The reflection image uses fewer pixels while
-retaining the same geometry at the waterline.
+retaining the same geometry at the waterline. Chunks hidden behind nearer
+terrain never reach the geometry stage of the main view.
 
 ## Offline 4K
 

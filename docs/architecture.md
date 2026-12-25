@@ -86,7 +86,8 @@ use vertex shading and retain their supplied positions and winding.
 In shaded views with visible water, the main camera selects the geometry
 once. Basalt runs steps 2 and 3 first for a lower-resolution
 [reflected camera](../engine/world/reflection.blood), then for the main
-camera. Both passes see the same shoreline. An oblique clip plane keeps
+camera. Both passes see the same shoreline, but chunks entirely above the
+water use larger triangles in the smaller image. An oblique clip plane keeps
 only geometry on the viewer's side of the water plane. From above this
 reflects mountains, and from below it reflects the lakebed.
 
@@ -96,7 +97,8 @@ reflects mountains, and from below it reflects the lakebed.
    or 16. Surplus vertices move toward coarser neighbours over the transition.
    Both sides of a boundary use the same coarser stride and morph amount.
    Partial last rows and columns retain their endpoints. In distant ranges,
-   the stride along each axis with widening cells is capped at two.
+   an axis with widening cells keeps every vertex, and a chunk with a thin
+   peak keeps its detail until the lost height would span about two pixels.
    Near the camera, [generated terrain](../engine/geometry/refinement.blood)
    subdivides individual cells into 4 × 4 patches. Height corrections follow
    the endpoint slopes and fade to the original triangles with distance.
@@ -105,7 +107,11 @@ reflects mountains, and from below it reflects the lakebed.
    OBJ meshes have no levels of detail. At load, Basalt sorts their triangles
    along a Morton curve and [groups](../engine/geometry/clusters.blood) them in
    clusters of up to 512 with their own bounding boxes.
-2. **Transform and clip.** Reject boxes outside the frustum, then transform
+2. **Transform and clip.** Reject boxes outside the frustum and chunks
+   [behind nearer terrain](../engine/geometry/occlusion.blood). A sweep away
+   from the camera keeps the highest skyline formed by the chunk borders so
+   far and skips chunks that lie below it. The reflected view skips this
+   test. Then transform
    vertices once per chunk or mesh cluster. Outcodes skip wholly rejected
    faces and identify which planes to clip. Sutherland–Hodgman clips in
    homogeneous space and interpolates colours and UVs before division.

@@ -17,6 +17,10 @@
 - Pause the water with **T**. The viewer now keeps drawing moving water at up
   to 30 FPS when idle, reusing the terrain from the last frame.
 - Stop redrawing a still view when the pointer merely passes over the window.
+- Skip land hidden behind nearer terrain and draw reflections of high ground
+  with fewer triangles. On the same processor, alpine at 1280 × 720 on High
+  rises from about 50 to 68 FPS with rivers and the new distant shapes.
+  Coastal gains less because water fills most of its view.
 - Shade land, sky and water eight pixels at a time and test triangle coverage
   the same way. On an Intel Core i5-11400F, alpine at 1280 × 720 on High
   rises from 51 to 64 FPS, coastal from 37 to 51, and alpine at
