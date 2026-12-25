@@ -17,9 +17,14 @@ priv fn coarse_height(nw: f32, ne: f32, sw: f32, se: f32, u: f32, v: f32) -> f32
     nw * (1.0 - u.max(v)) + side * (u - v).abs() + se * u.min(v)
 }
 
+priv fn is_crest(vertices: [Vertex], i: u64, stride: u64) -> bool {
+    let y = vertices[i].position.y
+    y >= vertices[i - stride].position.y && y >= vertices[i + stride].position.y
+}
+
 // Farthest the surface moves when only every nth vertex remains. On a cliff
-// the vertical gap overstates the change, so measure along the normal. Tips
-// and crests have upright normals and keep their full height.
+// the vertical gap overstates the change, so measure along the normal. A tip
+// beside a taller wall has a tilted normal too, so crests count in full.
 priv fn shape_loss(vertices: [Vertex], width: u64, c: Chunk, sx: u64, sz: u64) -> f32 {
     let loss: f32 = 0.0
     let z = c.z
@@ -37,8 +42,10 @@ priv fn shape_loss(vertices: [Vertex], width: u64, c: Chunk, sx: u64, sz: u64) -
                 for i in x..=east {
                     let u = (i - x).to_f32() / (east - x).to_f32()
                     let p = vertices[j * width + i]
-                    let gap = (p.position.y - coarse_height(nw, ne, sw, se, u, v)).abs()
-                    loss = loss.max(gap * p.normal.y.abs())
+                    let gap = p.position.y - coarse_height(nw, ne, sw, se, u, v)
+                    let crest = gap > 0.0 && ((i > x && i < east && is_crest(vertices, j * width + i, 1))
+                        || (j > z && j < south && is_crest(vertices, j * width + i, width)))
+                    loss = loss.max(if crest { gap } else { gap.abs() * p.normal.y.abs() })
                 }
             }
             x = east
