@@ -22,9 +22,10 @@ with the pointer free to exit.
 
 Zoom changes the vertical field of view between 10° and 120°. The initial
 movement speed scales with the scene. Four wheel notches double or halve
-it. Hold **Ctrl** to dive or look down and fly forward. Free flight has
-no collision stops, so you can also pass through the lakebed. In shaded
-mode, looking up from below water reveals the sky inside a rippling
+it. Hold **Ctrl** to dive or look down and fly forward. Flight takes a
+moment to reach full speed and to stop. The camera slides along the ground
+and cliffs. It can pass through the surface of the sea down to its bed.
+Imported meshes have no collision. In shaded mode, looking up from below water reveals the sky inside a rippling
 circle, with reflections around it. Press **R** to return to the starting
 viewpoint.
 

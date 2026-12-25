@@ -17,9 +17,31 @@ test "flight distance is independent of frame rate and diagonal keys" {
     let a = simulate_flight(30, false)
     let b = simulate_flight(144, false)
     assert a.position.x > 0.0 && a.position.z < 0.0
-    assert (a.position.length() - 10.0).abs() < 0.0001
+    // One second at 10 m/s, less the seventh of a second spent speeding up.
+    let run = 1.0 - (1.0 - (-7.0f32).exp()) / 7.0
+    assert (a.position.length() - 10.0 * run).abs() < 0.0001
     assert a.position.sub(b.position).length() < 0.0001
-    assert (simulate_flight(60, true).position.length() - 40.0).abs() < 0.001
+    assert (simulate_flight(60, true).position.length() - 40.0 * run).abs() < 0.001
+}
+
+test "flight glides to a stop after the keys are released" {
+    let cam = basalt.Camera { position: basalt.Vec3 {} }
+    let nav = navigation(100.0, false)
+    let input = Input {}
+    key_event(mut input, 'W', true)
+    for _ in 0..60 { navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.02) }
+    assert (nav.velocity.length() - nav.speed).abs() < 0.01 * nav.speed
+    key_event(mut input, 'W', false)
+    let released = cam.position
+    navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.02)
+    assert coasting(nav) && cam.position != released
+    for _ in 0..50 { navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.02) }
+    assert !coasting(nav)
+    let glide = cam.position.sub(released).length()
+    assert glide > 0.1 * nav.speed && glide < 0.16 * nav.speed
+    let stopped = cam.position
+    navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.02)
+    assert cam.position == stopped
 }
 
 test "orbit points continuously at the terrain and keeps a positive radius" {
@@ -85,8 +107,12 @@ test "keyboard look, zoom, ascent, descent and key releases" {
     key_event(mut input, 0x27, false)
     key_event(mut input, 0x26, false)
     key_event(mut input, 0xbb, false)
+    assert nav.velocity.y > 0.0
     navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.1)
-    assert cam.position.y.abs() < 0.00001
+    assert nav.velocity.y < 0.0
+    let peak = cam.position.y
+    navigate(mut nav, mut cam, mut input, basalt.Vec3 {}, 100.0, 0.3)
+    assert cam.position.y < peak && cam.position.x == 0.0 && cam.position.z == 0.0
     key_event(mut input, 0x11, false)
     assert !controls_camera(input)
 }

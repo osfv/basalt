@@ -32,6 +32,7 @@ priv struct Navigation {
     phase: f32 = 0.0
     radius: f32 = 0.0
     speed: f32
+    velocity: basalt.Vec3 = basalt.Vec3 {}
 }
 
 @derive(Copy)
@@ -102,7 +103,24 @@ priv fn wheel(mut nav: Navigation, delta: i16, extent: f32) {
     nav.speed = (nav.speed * factor).clamp(extent * 0.0005, extent * 2.0)
 }
 
+// Time constant of 1/7 s. Flight answers at once but has some weight.
+priv const RESPONSE: f32 = 7.0
+
+// Follow a constant target velocity exactly over any interval, so that the
+// path does not depend on the frame rate. Returns the distance moved.
+priv fn coast(mut nav: Navigation, target: basalt.Vec3, dt: f32) -> basalt.Vec3 {
+    let keep = (-RESPONSE * dt).exp()
+    let gap = nav.velocity.sub(target)
+    nav.velocity = target.add(gap.scale(keep))
+    let moved = target.scale(dt).add(gap.scale((1.0 - keep) / RESPONSE))
+    if target.dot(target) == 0.0 && nav.velocity.length() < 0.004 * nav.speed { nav.velocity = basalt.Vec3 {} }
+    moved
+}
+
+priv fn coasting(nav: Navigation) -> bool { nav.rig == .Fly && nav.velocity.dot(nav.velocity) > 0.0 }
+
 priv fn toggle_orbit(mut nav: Navigation, mut cam: basalt.Camera, target: basalt.Vec3, extent: f32) {
+    nav.velocity = basalt.Vec3 {}
     if nav.rig == .Orbit {
         nav.rig = .Fly
         return
@@ -129,7 +147,8 @@ priv fn navigate(mut nav: Navigation, mut cam: basalt.Camera, mut input: Input,
     input.look_x = 0.0
     input.look_y = 0.0
     let sensitivity = cam.fov * 0.000042
-    let travel = nav.speed * dt * (if input.held & movement_bit(VK_SHIFT) != 0 { 4.0 } else { 1.0 })
+    let speed = nav.speed * (if input.held & movement_bit(VK_SHIFT) != 0 { 4.0 } else { 1.0 })
+    let travel = speed * dt
     let ahead = axis(input, 'W', 'S')
     let strafe = axis(input, 'D', 'A')
     let up = axis(input, VK_SPACE, VK_CONTROL)
@@ -149,13 +168,13 @@ priv fn navigate(mut nav: Navigation, mut cam: basalt.Camera, mut input: Input,
     }
     if nav.rig == .Orbit {
         cam.position = focus.sub(cam.forward().scale(nav.radius))
-    } else if ahead != 0.0 || strafe != 0.0 || up != 0.0 {
+    } else {
         // Integrate along the midpoint of the turn, before yaw wraps.
         let middle = cam
         middle.yaw = start.yaw + delta_yaw * 0.5
         middle.pitch = (start.pitch + cam.pitch) * 0.5
         let movement = middle.forward().scale(ahead).add(middle.right().scale(strafe))
         movement.y += up
-        cam.position = cam.position.add(movement.normalize().scale(travel))
+        cam.position = cam.position.add(coast(mut nav, movement.normalize().scale(speed), dt))
     }
 }

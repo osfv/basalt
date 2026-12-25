@@ -31,13 +31,24 @@ priv fn advance(mut engine: basalt.Engine, mut session: Session, duration: f32, 
         session.nav.phase += dt / duration
         session.nav.phase -= session.nav.phase.floor()
         engine.camera = basalt.cinematic(engine, session.nav.phase)
-    } else if controls_camera(session.input) || session.nav.rig == .Orbit {
+    } else if controls_camera(session.input) || session.nav.rig == .Orbit || coasting(session.nav) {
+        let start = engine.camera
+        let radius = session.nav.radius
         navigate(mut session.nav, mut engine.camera, mut session.input, engine.focus, engine.extent, dt)
+        if session.nav.rig == .Orbit {
+            // Stop at the ground. Sliding would turn the view off its focus.
+            if engine.scene.is_open(start.position) && !engine.scene.is_open(engine.camera.position) {
+                engine.camera = start
+                session.nav.radius = radius
+            }
+        } else {
+            engine.camera.position = basalt.fly(engine.scene, start.position, engine.camera.position, mut session.nav.velocity)
+        }
     }
 }
 
 priv fn idle(session: Session) -> bool {
-    session.nav.rig != .Cinematic && !controls_camera(session.input)
+    session.nav.rig != .Cinematic && !controls_camera(session.input) && !coasting(session.nav)
         && session.hud.overlay != .Stats && session.hud.remaining <= 0.0
 }
 
@@ -81,6 +92,7 @@ priv fn update_view(mut engine: basalt.Engine, mut session: Session, mut scale: 
         advance(mut engine, mut session, duration, dt)
         if session.water { basalt.flow(mut engine, dt) }
     }
+    if !active { session.nav.velocity = basalt.Vec3 {} }
     session.reset_time = !active
     let moving = prior.position != engine.camera.position || prior.yaw != engine.camera.yaw
         || prior.pitch != engine.camera.pitch || prior.fov != engine.camera.fov
@@ -127,7 +139,7 @@ priv fn view_loop(mut engine: basalt.Engine, handle: u64, options: Options)
         previous = now
         // A mouse-only frame consumes all pending input. Keep the clock
         // running until the next poll confirms the turn has stopped.
-        let had_input = controls_camera(session.input)
+        let had_input = controls_camera(session.input) || coasting(session.nav)
         update_view(mut engine, mut session, mut scale, bounds, options.duration, seconds, active || !shown)
         basalt.refresh(mut engine)
         if session.screenshot {

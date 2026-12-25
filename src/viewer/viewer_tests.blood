@@ -39,6 +39,28 @@ test "shortcuts change the actual view and motion takes control from the cinemat
     }
 }
 
+test "flight and orbit stop at the ground and losing focus ends a glide" {
+    provide { std.tasks.PoolTasks } {
+        let engine = test_engine()?
+        let session = Session { nav: navigation(engine.extent, false) }
+        key_event(mut session.input, VK_CONTROL, true)
+        for _ in 0..200 { advance(mut engine, mut session, 14.0, 0.05) }
+        assert engine.scene.is_open(engine.camera.position)
+        assert engine.camera.position.y < engine.home.position.y
+        session.input = Input {}
+        session.nav.velocity = basalt.v3(1.0, 0.0, 0.0)
+        assert !idle(session)
+        let scale = Adaptive { enabled: false }
+        update_view(mut engine, mut session, mut scale, (80, 45), 15.0, 0.1, false)
+        assert idle(session)
+        shortcut(mut session, mut engine, 'R')
+        shortcut(mut session, mut engine, 'O')
+        key_event(mut session.input, 'W', true)
+        for _ in 0..200 { advance(mut engine, mut session, 14.0, 0.05) }
+        assert engine.scene.is_open(engine.camera.position)
+    }
+}
+
 test "screen capture writes the current frame and preserves existing files" {
     provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Fixed } {
         let engine = test_engine()?

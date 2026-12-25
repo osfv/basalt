@@ -41,6 +41,7 @@ priv fn shortcut(mut session: Session, mut engine: basalt.Engine, key: u64) {
         }
         'C' => {
             session.input = Input {}
+            session.nav.velocity = basalt.Vec3 {}
             session.nav.phase = 0.0
             session.reset_time = true
             session.nav.rig = if session.nav.rig == .Cinematic { .Fly } else { .Cinematic }
