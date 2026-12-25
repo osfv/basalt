@@ -126,7 +126,10 @@ reflects mountains, and from below it reflects the lakebed.
    reflections, so very thin features can be missed.
 5. **Resolve.** Average supersamples in linear light. A table combines the
    filmic curve with sRGB conversion. Diagnostic views bypass the filmic
-   curve. [PNG encoding](../engine/image/png.blood) writes RGB8 scanlines
+   curve. Blocks of eight pixels that hold only land, sky or water take a
+   [vector path](../engine/world/wide.blood) with the same arithmetic as the
+   scalar shader. Mixed blocks, supersampled frames and underwater views use
+   the scalar one. [PNG encoding](../engine/image/png.blood) writes RGB8 scanlines
    with the Sub filter, zlib compression and chunk CRCs.
 
 ### Parallel ownership
