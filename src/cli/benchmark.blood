@@ -59,7 +59,7 @@ priv fn benchmark(mut e: basalt.Engine, a: Args) needs { std.tasks.Tasks, std.sy
     let raster_ms = decimal2(raster.to_f64() / divisor)
     let resolve_ms = decimal2(resolve.to_f64() / divisor)
     let report = """
-        Basalt 1.1.0   CPU benchmark
+        Basalt 1.2.0   CPU benchmark
         $source   seed ${a.seed}   ${a.time}   ${a.mode}   ${a.quality}
         ${e.frame.width}x${e.frame.height}   grid ${e.grid_width}x${e.grid_height}   render workers $workers
         $WARMUP warmup frames   $FRAMES measured frames

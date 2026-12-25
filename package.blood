@@ -1,6 +1,6 @@
 Package {
     name: "basalt_cli"
-    version: "1.1.0"
+    version: "1.2.0"
     entry: "basalt_cli.main"
     deps: [Dep { name: "basalt", caps: [.Fs, .Scheduler] }]
     caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler]
