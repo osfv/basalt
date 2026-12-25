@@ -1,11 +1,28 @@
 # Performance on Windows 11
 
-The alpine benchmark reached **108.66 FPS at 960 × 540 on Medium** and
+In 1.0.0, the alpine benchmark reached **108.66 FPS at 960 × 540 on Medium** and
 **49.92 FPS at 1280 × 720 on High**. Both exceeded the project targets
 of 60 and 30 FPS respectively. At 1920 × 1080, Medium averaged 31.22 FPS
 in the middle run and dipped below 30 FPS in one run. For more consistent
 navigation at that window size, try `--adaptive` or cap the render size at
 1280 × 720.
+
+## 1.2.0 compared with 1.1.0
+
+The two release executables alternated for three rounds on the test system
+below. Other applications used about two of the twelve logical processors, so
+an idle machine should run both faster. Each value comes from the run with the
+middle average FPS. Version 1.2.0 also draws rivers and lakes.
+
+| Scene · quality · resolution | 1.1.0 FPS | 1.2.0 FPS | 1.2.0 FPS range | 1.2.0 p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Alpine · Medium · 960 × 540 | 91.52 | 113.17 | 102.81–126.81 | 10.26 |
+| Alpine · High · 1280 × 720 | 44.26 | 57.74 | 56.96–61.06 | 19.71 |
+| Alpine · Medium · 1920 × 1080 | 26.88 | 34.00 | 33.49–38.35 | 38.04 |
+| Alpine · High · 1920 × 1080 | 20.73 | 25.19 | 24.21–29.94 | 48.29 |
+| Coastal · High · 1280 × 720 | 37.27 | 44.20 | 39.45–50.74 | 26.58 |
+
+The rest of this page records the 1.0.0 measurements.
 
 ## Test system
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - Add connected rivers and lakes to generated terrain. Runoff now crosses every
   hollow, streams widen as they join, and deep hollows hold lakes above sea
@@ -17,15 +17,12 @@
 - Pause the water with **T**. The viewer now keeps drawing moving water at up
   to 30 FPS when idle, reusing the terrain from the last frame.
 - Stop redrawing a still view when the pointer merely passes over the window.
-- Skip land hidden behind nearer terrain and draw reflections of high ground
-  with fewer triangles. On the same processor, alpine at 1280 × 720 on High
-  rises from about 50 to 68 FPS with rivers and the new distant shapes.
-  Coastal gains less because water fills most of its view.
-- Shade land, sky and water eight pixels at a time and test triangle coverage
-  the same way. On an Intel Core i5-11400F, alpine at 1280 × 720 on High
-  rises from 51 to 64 FPS, coastal from 37 to 51, and alpine at
-  1920 × 1080 on Medium from 31 to 42. The images are identical. These
-  timings predate rivers, which add roughly 0.5 to 1 ms per frame on High.
+- Skip land hidden behind nearer terrain. Draw reflections of high ground with
+  fewer triangles. Shade land, sky and water eight pixels at a time and test
+  triangle coverage the same way.
+- Render 19 to 30% faster than 1.1.0 across five benchmark settings on an Intel
+  Core i5-11400F, including the cost of rivers. Alpine at 1280 × 720 on High
+  rises from 44 to 58 FPS. See [performance](docs/performance.md#120-compared-with-110).
 
 ## 1.1.0
 
