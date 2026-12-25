@@ -194,6 +194,7 @@ pub fn height_scene(h: Heightfield, options: Settings, generated: Option<terrain
     } else { expanded_surface(h, env, border, generated) }
     let grid = Grid.new(vertices, h.width + 2 * border, h.height + 2 * border, h.dx.max(h.dz))
     grid.border = border
+    measure_shape(mut grid, vertices)
     if generated is .Some(cfg) {
         grid.detail = Refinement { cell: h.dx.min(h.dz).min(extent / 512.0), seed: cfg.seed }
     }

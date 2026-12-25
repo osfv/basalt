@@ -13,6 +13,7 @@ priv struct Chunk {
     priv step: u64 = 1
     priv morph: f32 = 0.0
     priv refine: bool = false
+    priv loss: [f32; 4] = [0.0f32; 4]
 }
 
 /// Chunks refer to a single global grid. Adjacent chunks share a row or column.
@@ -50,35 +51,38 @@ pub fn Grid.new(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid
     Grid { width, height, columns, size: cell, chunks }
 }
 
-/// Target maximum edge length in pixels. Measure against the closest point of the
-/// whole chunk to avoid coarsening a steep peak when its base is far away.
+/// Target maximum edge length in pixels. Beyond the primary grid, SHAPE_SHARE
+/// of it also limits the visible change of shape. Measure against the closest point of the whole
+/// chunk to avoid coarsening a steep peak when its base is far away.
 priv fn select_lod(mut g: Grid, eye: Vec3, focal_pixels: f32, edge_pixels: f32) {
-    let factor = edge_pixels / (g.size * focal_pixels)
+    let reach = focal_pixels / edge_pixels
     g.detail.eye = eye
     g.detail.radius = g.detail.cell * (focal_pixels / edge_pixels.max(48.0)).min(12.0)
     for chunk in mut g.chunks {
         let b = chunk.bounds
         let p = v3(eye.x.clamp(b.lo.x, b.hi.x), eye.y.clamp(b.lo.y, b.hi.y), eye.z.clamp(b.lo.z, b.hi.z))
-        // Keep the fine mesh through the target distance. Collapse its
-        // redundant vertices smoothly over the next 1/16 of that distance.
-        let distance_to_eye = p.sub(eye).length()
-        chunk.refine = distance_to_eye < g.detail.radius
-        let ratio = distance_to_eye * factor
-        // Beyond the primary grid, cells widen to over thirty times the usual
-        // size along one axis. Merging even two of them turns a group of
-        // spires into a single dome, so only simplify the other axis.
-        chunk.max_x = if chunk.x < g.border || chunk.end_x >= g.width - g.border { 1 } else { 16 }
-        chunk.max_z = if chunk.z < g.border || chunk.end_z >= g.height - g.border { 1 } else { 16 }
+        let distance = p.sub(eye).length()
+        chunk.refine = distance < g.detail.radius
+        chunk.max_x = widest_stride(chunk.x, chunk.end_x, g.width, g.border)
+        chunk.max_z = widest_stride(chunk.z, chunk.end_z, g.height, g.border)
         let limit = std.num.max(chunk.max_x, chunk.max_z)
-        let scaled = ratio * (16.0 / 17.0)
-        let step: u64 = if scaled >= 16.0 { 16 }
-            else if scaled >= 8.0 { 8 }
-            else if scaled >= 4.0 { 4 }
-            else if scaled >= 2.0 { 2 }
-            else { 1 }
-        chunk.step = std.num.min(step, limit)
-        let distance = ratio / chunk.step.to_f32()
-        chunk.morph = if chunk.step == limit { 0.0 } else { ramp(2.0, 2.125, distance) }
+        chunk.step = 1
+        chunk.morph = 0.0
+        let end: f32 = 0.0
+        for k in 0..4u64 {
+            if chunk.step >= limit { break }
+            // Keep each mesh until neither its edges nor its lost shape would
+            // show. Collapse its redundant vertices smoothly over the next
+            // 1/16 of that distance, one level at a time.
+            let coarser = (chunk.step * 2).to_f32() * g.size
+            let start = (reach * coarser.max(chunk.loss[k] / SHAPE_SHARE)).max(end)
+            end = start * 1.0625
+            if distance < end {
+                chunk.morph = ramp(start, end, distance)
+                break
+            }
+            chunk.step *= 2
+        }
     }
 }
 
