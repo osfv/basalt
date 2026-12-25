@@ -57,7 +57,7 @@ test "screen capture writes the current frame and preserves existing files" {
 
 @target(os: "windows")
 test "a hidden viewer presents, restores fullscreen and clears stale input on focus loss" {
-    provide { std.tasks.PoolTasks, Win, Gdi } {
+    provide { std.tasks.PoolTasks, Win, Gdi, std.sys.Clock.Fixed } {
         let engine = test_engine()?
         let session = Session { nav: navigation(engine.extent, false) }
         basalt.render(mut engine)
@@ -95,6 +95,12 @@ test "a hidden viewer presents, restores fullscreen and clears stale input on fo
         assert restored.right == client.right && restored.bottom == client.bottom
 
         assert poll(handle, mut session, mut engine)?
+        session.touched = false
+        assert Win.post(handle, WM_MOUSEMOVE, 0, 0) != 0
+        assert poll(handle, mut session, mut engine)? && !session.touched
+        assert Win.post(handle, WM_KEYUP, 'W', 0) != 0
+        assert doze(handle, mut session, mut engine, 0, false)? && session.touched
+        assert needs_redraw(WM_INPUT, true) && !needs_redraw(WM_INPUT, false)
         key_event(mut session.input, 'W', true)
         session.input.look_x = 31.0
         session.reset_time = false

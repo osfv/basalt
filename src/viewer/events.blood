@@ -8,6 +8,7 @@ priv struct Session {
     screenshot: bool = false
     reset_time: bool = true
     water: bool = true
+    touched: bool = false
 }
 
 priv fn navigation(extent: f32, cinematic: bool) -> Navigation {
@@ -64,11 +65,22 @@ priv fn mouse_packet(handle: i64, mut input: Input) needs { Win } fails { basalt
     }
 }
 
+// A pointer passing over the window changes nothing on screen. Raw packets
+// matter only while the viewer holds the pointer.
+priv fn needs_redraw(kind: u32, captured: bool) -> bool {
+    match kind {
+        WM_MOUSEMOVE | WM_NCMOUSEMOVE => false
+        WM_INPUT => captured
+        _ => true
+    }
+}
+
 priv fn poll(handle: u64, mut session: Session, mut engine: basalt.Engine) -> bool
     needs { Win } fails { basalt.Error } {
     let msg = Message {}
     while Win.peek(mut msg, 0, 0, 0, 1) != 0 {
         if msg.kind == WM_QUIT { return false }
+        if needs_redraw(msg.kind, mouse_active(handle)) { session.touched = true }
         if msg.window != handle {
             let _ = Win.dispatch(msg)
             continue
