@@ -34,6 +34,80 @@ priv fn interpolate(a: Projected, b: Projected, c: Projected, u: f32, v: f32, w:
     color.mul(texture.sample(uv))
 }
 
+// Edges up to 64 pixels long in each direction keep every value in a
+// block, including the step past the box, well inside an i32.
+@inline(always)
+priv fn small(e: Edge) -> bool {
+    let limit = 64 * SUBPIXEL * SUBPIXEL
+    e.step_x <= limit && e.step_x >= -limit && e.step_y <= limit && e.step_y >= -limit
+}
+
+@inline(always) @overflow(wrap)
+priv fn edge_lanes(e: Edge) -> simd<i32, 8> {
+    std.simd.i32x8.from_array([0, 1, 2, 3, 4, 5, 6, 7]) * std.simd.i32x8.splat(e.step_x.to_i32())
+}
+
+// Most terrain triangles span a few pixels. Test eight at once and visit
+// only the covered ones, in the same order as the loop in raster_face.
+@overflow(wrap)
+priv fn raster_small(
+    mut samples: [Sample], stride: u64, first: u64, face: Face, a: Projected, b: Projected, c: Projected,
+    ea: Edge, eb: Edge, ec: Edge, texture: Texture,
+) {
+    let zero = std.simd.i32x8.splat(0)
+    let scale = std.simd.f32x8.splat(face.inv_area)
+    let lanes_a = edge_lanes(ea)
+    let lanes_b = edge_lanes(eb)
+    let lanes_c = edge_lanes(ec)
+    let x0 = face.x0.to_u64()
+    let x1 = face.x1.to_u64()
+    let row = first
+    let ra = ea.value
+    let rb = eb.value
+    let rc = ec.value
+    for _y in face.y0..face.y1 {
+        let x = x0
+        let va = ra
+        let vb = rb
+        let vc = rc
+        while x < x1 {
+            let wa = std.simd.i32x8.splat(va.to_i32()) + lanes_a
+            let wb = std.simd.i32x8.splat(vb.to_i32()) + lanes_b
+            let wc = std.simd.i32x8.splat(vc.to_i32()) + lanes_c
+            let signs = (wa + std.simd.i32x8.splat(ea.bias.to_i32())) | (wb + std.simd.i32x8.splat(eb.bias.to_i32()))
+                | (wc + std.simd.i32x8.splat(ec.bias.to_i32()))
+            let covered = std.simd.boolx8.bitmask(signs >= zero)
+            if x1 - x < 8 { covered &= (1u32 << (x1 - x).to_u32()) - 1 }
+            if covered != 0 {
+                let u = std.simd.i32x8.to_f32(wa) * scale
+                let v = std.simd.i32x8.to_f32(wb) * scale
+                let w = std.simd.i32x8.to_f32(wc) * scale
+                let depths = std.simd.f32x8.to_array(std.simd.f32x8.splat(a.depth) * u
+                    + std.simd.f32x8.splat(b.depth) * v + std.simd.f32x8.splat(c.depth) * w)
+                let us = std.simd.f32x8.to_array(u)
+                let vs = std.simd.f32x8.to_array(v)
+                let ws = std.simd.f32x8.to_array(w)
+                while covered != 0 {
+                    let k = covered.trailing_zeros().to_u64() & 7
+                    covered &= covered - 1
+                    let i = row + x + k
+                    if depths[k] > samples[i].depth {
+                        samples[i] = Sample { depth: depths[k], color: interpolate(a, b, c, us[k], vs[k], ws[k], texture) }
+                    }
+                }
+            }
+            x += 8
+            va += 8 * ea.step_x
+            vb += 8 * eb.step_x
+            vc += 8 * ec.step_x
+        }
+        row += stride
+        ra += ea.step_y
+        rb += eb.step_y
+        rc += ec.step_y
+    }
+}
+
 // All pixel offsets and edge increments are bounded by the clipped viewport.
 // The depth test precedes the reciprocal, texture fetch and color interpolation.
 @overflow(wrap)
@@ -47,6 +121,10 @@ priv fn raster_face(mut samples: [Sample], stride: u64, y_base: u64, face: Face,
     let bc = edge(b, c, x, y, wire)
     let ca = edge(c, a, x, y, wire)
     let row = (face.y0.to_u64() - y_base) * stride
+    if !wire && small(ab) && small(bc) && small(ca) {
+        raster_small(mut samples, stride, row, face, a, b, c, bc, ca, ab, texture)
+        return
+    }
     for py in face.y0..face.y1 {
         let ea = bc.value
         let eb = ca.value
