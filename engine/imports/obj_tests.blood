@@ -93,7 +93,7 @@ priv fn surface_area(mesh: basalt.Mesh) -> f32 {
 }
 
 test "OBJ quads fan from their first corner and weight every normal equally" {
-    let mesh = obj_mesh("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4")?
+    let mesh = obj_mesh("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\nl 1 2\np 1")?
     let expected: Vec<u32> = [0, 1, 2, 0, 2, 3]
     assert mesh.indices == expected && mesh.vertices.len() == 4 && !mesh.painted
     for v in mesh.vertices { assert v.normal == basalt.v3(0.0, 0.0, 1.0) }

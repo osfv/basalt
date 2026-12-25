@@ -167,6 +167,8 @@ priv fn obj_line(mut obj: Obj, line: view str) fails { basalt.Error } {
             obj.uvs.push(basalt.v2(u, v))
         },
         "f" => face(mut obj, words)?,
+        // Points and lines have no surface.
+        "p" | "l" => {},
         // Groups and materials do not affect geometry. Never open external paths from an OBJ.
         "o" | "g" | "s" | "mtllib" | "usemtl" => {},
         _ => fail invalid("unsupported OBJ record"),
