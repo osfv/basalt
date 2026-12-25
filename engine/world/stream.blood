@@ -1,0 +1,45 @@
+namespace basalt
+
+// Rivers and lakes above sea level. Their surface is part of the terrain mesh,
+// so shading only needs to know how deep the water is at each point.
+priv fn wet_at(scene: Scene, x: f32, z: f32) -> f32 {
+    let w = scene.grid.width - 2 * scene.grid.border
+    let h = scene.grid.height - 2 * scene.grid.border
+    let b = scene.bounds
+    let u = (x - b.lo.x) / (b.hi.x - b.lo.x) * (w - 1).to_f32()
+    let v = (z - b.lo.z) / (b.hi.z - b.lo.z) * (h - 1).to_f32()
+    if !(u >= 0.0 && v >= 0.0 && u < (w - 1).to_f32() && v < (h - 1).to_f32()) { return -1.0 }
+    let i = u.to_u64()
+    let j = v.to_u64()
+    let a = j * w + i
+    let dx = u - i.to_f32()
+    let top = mix(scene.wet[a], scene.wet[a + 1], dx)
+    mix(top, mix(scene.wet[a + w], scene.wet[a + w + 1], dx), v - j.to_f32())
+}
+
+// Mark cells with water at any corner. Interpolation inside the others is dry.
+priv fn damp_cells(wet: Vec<f32>, w: u64) -> Vec<u8> {
+    let damp = Vec.filled<u8>(wet.len(), 0)
+    for i in 0..wet.len() {
+        if wet[i] <= 0.0 { continue }
+        damp[i] = 1
+        if i % w > 0 { damp[i - 1] = 1 }
+        if i >= w { damp[i - w] = 1 }
+        if i % w > 0 && i >= w { damp[i - w - 1] = 1 }
+    }
+    damp
+}
+
+priv fn stream(scene: Scene, v: View, dir: Vec3, p: Vec3, width: f32, depth: f32, bed: Vec3, maps: Patterns) -> Vec3 {
+    let (n, _, swell) = waves(p, v, width / dir.y.abs().max(0.02), maps)
+    let cos_i = saturate(-dir.dot(n))
+    let reflected = dir.add(n.scale(2.0 * cos_i))
+    reflected.y = reflected.y.max(0.02)
+    let fresnel = 0.034 + 0.92 * fourth(1.0 - cos_i)
+    // Streams are much shallower than the sea. Exaggerate their depth.
+    let (water, _) = water_body(v.light, bed, 5.0 * depth * v.inv_size, swell)
+    let reflection = if reflect_ground(scene, v, p, reflected) is .Some(land) { land.scale(0.88) }
+        else { sky_glint(v.light, reflected, maps) }
+    // The last few centimetres thin out over the bank.
+    bed.lerp(water.lerp(reflection, fresnel), ramp(0.0, 0.12, depth))
+}

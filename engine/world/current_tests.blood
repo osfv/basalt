@@ -32,7 +32,7 @@ test "clips hold whole water loops near the normal speed" {
     }
 }
 
-test "moving water changes the lake alone and matches in serial and parallel" {
+test "moving water changes lakes and rivers alone and matches in serial and parallel" {
     provide { std.tasks.PoolTasks } {
         let e = test_landscape(171, 97, Settings {})?
         render(mut e)
@@ -46,10 +46,31 @@ test "moving water changes the lake alone and matches in serial and parallel" {
         assert e.frame.pixels == moved
         e.scene.water = false
         render(mut e)
-        let dry = e.frame.pixels.clone()
+        let rivers = e.frame.pixels.clone()
         e.tide = 0.0
         render(mut e)
+        assert e.frame.pixels != rivers
+        e.scene.wet.clear()
+        assert !e.scene.has_water()
+        render(mut e)
+        let dry = e.frame.pixels.clone()
+        e.tide = 0.37
+        render(mut e)
         assert e.frame.pixels == dry
+    }
+}
+
+test "refreshing rivers matches a full render without a sea" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(171, 97, Settings {})?
+        e.scene.water = false
+        render(mut e)
+        let still = e.frame.pixels.clone()
+        e.tide = 0.6
+        refresh(mut e)
+        let quick = e.frame.pixels.clone()
+        render(mut e)
+        assert quick == e.frame.pixels && quick != still
     }
 }
 

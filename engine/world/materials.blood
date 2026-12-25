@@ -90,6 +90,13 @@ priv fn material_at(env: Habitat, p: Vec3, s: Slope, footprint: f32) -> Vec3 {
     color.scale(roughness * (1.0 - 0.26 * wet))
 }
 
+// Silt and gravel seen through a stream, or white water where it falls.
+priv fn river_bed(env: Habitat, ground: Vec3, up: f32) -> Vec3 {
+    let gravel = if env.preset == .Badlands { v3(0.27, 0.17, 0.10) } else { v3(0.115, 0.108, 0.088) }
+    let rapids = 1.0 - ramp(0.78, 0.96, up)
+    ground.lerp(gravel, 0.75).lerp(v3(0.72, 0.78, 0.80), 0.8 * rapids)
+}
+
 priv fn grid_vertex(h: Heightfield, x: u64, z: u64, env: Habitat, visibility: f32) -> Vertex {
     let y = h.heights[z * h.width + x]
     let px = (x.to_f32() - 0.5 * (h.width - 1).to_f32()) * h.dx
@@ -97,6 +104,7 @@ priv fn grid_vertex(h: Heightfield, x: u64, z: u64, env: Habitat, visibility: f3
     let position = v3(px, y, pz)
     let s = slope_at(h, x, z, y)
     let albedo = ground_color(env, position, s)
+    if !h.wet.is_empty() && h.wet[z * h.width + x] > 0.0 { albedo = river_bed(env, albedo, s.normal.y) }
     let ao = occlusion(h, x, z, y)
     let color = illuminate(albedo, s.normal, env.light, visibility, ao)
     let uv = v2((x.to_f32() + 0.5) / h.width.to_f32(), (z.to_f32() + 0.5) / h.height.to_f32())

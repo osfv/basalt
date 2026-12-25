@@ -207,5 +207,9 @@ priv fn shade(scene: Scene, mirror: Reflection, v: View, ray: Vec3, s: Sample, m
         variation = mix(variation, 0.15 * variation + (0.43 + 0.72 * contrast) * detail, weight)
     }
     let color = s.color.scale((1.0 + variation).max(0.14))
+    if !scene.wet.is_empty() {
+        let depth = wet_at(scene, p.x, p.z)
+        if depth > 0.0 { color = stream(scene, v, dir, p, width, depth, s.color, maps) }
+    }
     scatter(v, color, dir, t * len, p.y)
 }

@@ -35,13 +35,13 @@ priv fn reflect_ground(scene: Scene, v: View, p: Vec3, ray: Vec3) -> Option<Vec3
     for _i in 0..15u64 {
         let u = x + d * dx
         let w = z + d * dz
-        let y = scene.sea + d * dy
+        let y = p.y + d * dy
         if u < 0.0 || u > last_x || w < 0.0 || w > last_z || y > b.hi.y { return .None }
         let i = (margin + (w + 0.5).to_u64()) * stride + margin + (u + 0.5).to_u64()
         if scene.mesh.vertices[i].position.y > y {
             for _j in 0..4u64 {
                 let mid = 0.5 * (lo + d)
-                if bed_at(scene, x + dx * mid, z + dz * mid, false) >= scene.sea + mid * dy {
+                if bed_at(scene, x + dx * mid, z + dz * mid, false) >= p.y + mid * dy {
                     d = mid
                 } else { lo = mid }
             }
@@ -50,7 +50,7 @@ priv fn reflect_ground(scene: Scene, v: View, p: Vec3, ray: Vec3) -> Option<Vec3
             let corner = scene.mesh.vertices[last].uv
             let uv = v2(mix(a.x, corner.x, (x + dx * d) / last_x), mix(a.y, corner.y, (z + dz * d) / last_z))
             let light = scene.texture.sample(uv)
-            return .Some(scatter(v, light, ray, d, scene.sea + d * dy))
+            return .Some(scatter(v, light, ray, d, p.y + d * dy))
         }
         lo = d
         step *= 1.53

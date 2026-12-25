@@ -44,7 +44,7 @@ priv fn idle(session: Session) -> bool {
 // Moving water keeps the view alive between inputs. Other modes and dry
 // scenes can still wait indefinitely.
 priv fn ripples(engine: basalt.Engine, session: Session) -> bool {
-    session.water && engine.scene.water && engine.mode == .Shaded
+    session.water && engine.scene.has_water() && engine.mode == .Shaded
 }
 
 // Milliseconds left in a 30 FPS frame. The lake does not need every core

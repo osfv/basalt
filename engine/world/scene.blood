@@ -30,7 +30,14 @@ pub struct Scene {
     pub focus: Vec3
     pub extent: f32
     priv clusters: Clusters
+    // Water depth over the central grid. Empty without rivers or raised lakes.
+    priv wet: Vec<f32>
+    // Whether each grid cell touches that water. Most of the land does not.
+    priv damp: Vec<u8>
 }
+
+/// Whether any water moves in the scene, at sea level or above.
+pub fn Scene.has_water(scene: Scene) -> bool { scene.water || !scene.wet.is_empty() }
 
 priv fn scene_light(options: Settings) -> Light {
     let light = lighting(options.time)
@@ -187,12 +194,14 @@ pub fn height_scene(h: Heightfield, options: Settings, generated: Option<terrain
     if generated is .Some(cfg) {
         grid.detail = Refinement { cell: h.dx.min(h.dz).min(extent / 512.0), seed: cfg.seed }
     }
+    let wet = if options.water && h.wet.len() == h.heights.len() { h.wet.clone() } else { Vec.new<f32>() }
+    let damp = damp_cells(wet, h.width)
     let scene = Scene {
         mesh: Mesh { vertices, indices: [] }, grid, bounds, sea: h.sea, light
         texture
         water: options.water && low < h.sea
         home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
-        clusters: Clusters.empty()
+        clusters: Clusters.empty(), wet, damp
     }
     if generated.is_some() { compose(mut scene, options.preset, relief) }
     else { frame_import(mut scene)? }
@@ -222,7 +231,7 @@ pub fn mesh_scene(move mesh: Mesh, options: Settings) -> Scene fails { Error } {
     let clusters = cluster_mesh(mesh, bounds)
     let scene = Scene {
         clusters, mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
-        texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
+        texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent, wet: [], damp: []
     }
     frame_import(mut scene)?
     scene

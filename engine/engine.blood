@@ -151,10 +151,11 @@ priv fn ripple_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [S
         {
             for i in x..end {
                 let ray = start.add(v.right.scale(i.to_f32()))
-                if ray.y >= -1e-6 { continue }
                 let s = samples[row + i]
                 let t = if s.depth == 0.0 { std.f32.INFINITY } else { 1.0 / s.depth }
-                if (v.sea - v.eye.y) / ray.y >= t { continue }
+                let sea = v.water && ray.y < -1e-6 && (v.sea - v.eye.y) / ray.y < t
+                if !sea && (scene.wet.is_empty() || s.depth == 0.0
+                    || wet_at(scene, v.eye.x + ray.x * t, v.eye.z + ray.z * t) <= 0.0) { continue }
                 pixels[i] = resolve_pixel(v, shade(scene, mirror, v, ray, s, maps), curve)
             }
         }
@@ -275,7 +276,7 @@ pub fn render(mut e: Engine) needs { std.tasks.Tasks } {
 pub fn refresh(mut e: Engine) needs { std.tasks.Tasks } {
     if e.drawn is .Some((camera, mode)) && camera == e.camera && mode == e.mode {
         let v = view_for(e)
-        if e.settings.samples == 1 && !e.settings.serial && v.water && v.mode == .Shaded && v.eye.y > v.sea {
+        if e.settings.samples == 1 && !e.settings.serial && v.mode == .Shaded && (!v.water || v.eye.y > v.sea) {
             resolve_ripples(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve)
         } else {
             resolve(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve, e.settings)

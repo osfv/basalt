@@ -378,6 +378,23 @@ priv fn wide_lake(scene: Scene, image: Reflection, v: View, dir: Wide3, p: Wide3
     water.lerp(reflection, fresnel).lerp(wide3(v.light.horizon), foam)
 }
 
+priv fn touches_water(scene: Scene, x: simd<f32, 8>, z: simd<f32, 8>) -> bool {
+    let w = scene.grid.width - 2 * scene.grid.border
+    let h = scene.grid.height - 2 * scene.grid.border
+    let b = scene.bounds
+    let u = (x - wide(b.lo.x)) / wide(b.hi.x - b.lo.x) * wide((w - 1).to_f32())
+    let v = (z - wide(b.lo.z)) / wide(b.hi.z - b.lo.z) * wide((h - 1).to_f32())
+    let zero = wide(0.0)
+    let inside = std.simd.boolx8.bitmask((u >= zero) & (v >= zero) & (u < wide((w - 1).to_f32())) & (v < wide((h - 1).to_f32())))
+    if inside == 0 { return false }
+    let i = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(u))
+    let j = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(v))
+    for k in 0..LANES {
+        if inside >> k.to_u32() & 1 != 0 && scene.damp[j[k].to_u64() * w + i[k].to_u64()] != 0 { return true }
+    }
+    false
+}
+
 // Shade a block that holds only land, only sky or only water, seen from above
 // the water. Returns false for any other block and leaves it to the scalar
 // path. With ripples set, land and sky keep their pixels from the last frame.
@@ -400,8 +417,8 @@ priv fn resolve_block(
         tw = wide(v.sea - v.eye.y) / ray.y
         wet = std.simd.boolx8.bitmask((ray.y < wide(-1e-6)) & (tw < t))
     }
-    if wet == 0 && ripples { return true }
     let empty = std.simd.boolx8.bitmask(sky)
+    if wet == 0 && ripples && (scene.wet.is_empty() || empty == 255) { return true }
     if wet != 255 && (wet != 0 || (empty != 0 && empty != 255)) { return false }
     let len = std.simd.f32x8.sqrt(ray.dot(ray))
     let dir = ray.scale(one / len)
@@ -415,6 +432,10 @@ priv fn resolve_block(
             [s[0].color.y, s[1].color.y, s[2].color.y, s[3].color.y, s[4].color.y, s[5].color.y, s[6].color.y, s[7].color.y],
             [s[0].color.z, s[1].color.z, s[2].color.z, s[3].color.z, s[4].color.z, s[5].color.z, s[6].color.z, s[7].color.z],
         )
+        if !scene.wet.is_empty() {
+            if touches_water(scene, wide(v.eye.x) + ray.x * t, wide(v.eye.z) + ray.z * t) { return false }
+            if ripples { return true }
+        }
         wide_ground(v, ray, dir, len, t, tint, maps)
     } else { wide_sky(v.light, dir, maps) }
     let r = wide_code(color.x, v.exposure)
