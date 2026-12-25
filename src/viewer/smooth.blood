@@ -1,0 +1,154 @@
+namespace basalt_cli.viewer
+
+// Blend two BGRX pixels with a weight from 0 to 256. Red and blue share one
+// multiplication because their products cannot overlap.
+@inline(always) @overflow(wrap)
+priv fn blend(a: u32, b: u32, t: u32) -> u32 {
+    let s = 256 - t
+    let rb = ((a & 0xff00ff) * s + (b & 0xff00ff) * t + 0x800080) >> 8 & 0xff00ff
+    let g = ((a & 0x00ff00) * s + (b & 0x00ff00) * t + 0x008000) >> 8 & 0x00ff00
+    rb | g
+}
+
+// Twice red plus five times green plus blue, up to 2040.
+@inline(always) @overflow(wrap)
+priv fn brightness(p: u32) -> i32 {
+    ((p >> 16 & 255) * 2 + (p >> 8 & 255) * 5 + (p & 255)).to_i32()
+}
+
+// Read between pixels. Coordinates are in 1/256 of a pixel inside the image.
+@inline(always) @overflow(wrap)
+priv fn between(src: [u32], width: u64, height: u64, x: i64, y: i64) -> u32 {
+    let u = std.num.clamp(x, 0, (width - 1).to_i64() * 256)
+    let v = std.num.clamp(y, 0, (height - 1).to_i64() * 256)
+    let i = (u >> 8).to_u64()
+    let j = (v >> 8).to_u64()
+    let right = std.num.min(i + 1, width - 1)
+    let below = std.num.min(j + 1, height - 1) * width
+    let row = j * width
+    let t = (u & 255).to_u32()
+    blend(blend(src[row + i], src[row + right], t), blend(src[below + i], src[below + right], t), (v & 255).to_u32())
+}
+
+// Where brightness jumps, average along the edge instead of across it. Each
+// stair of a silhouette then fades into the next. Ordinary texture stays below
+// the threshold and is copied unchanged.
+@overflow(wrap)
+priv fn soften(src: [u32], width: u64, height: u64, x: u64, y: u64) -> u32 {
+    let i = y * width + x
+    let center = brightness(src[i])
+    let north = brightness(src[i - width])
+    let south = brightness(src[i + width])
+    let west = brightness(src[i - 1])
+    let east = brightness(src[i + 1])
+    let lo = std.num.min(center, std.num.min(std.num.min(north, south), std.num.min(west, east)))
+    let hi = std.num.max(center, std.num.max(std.num.max(north, south), std.num.max(west, east)))
+    if hi - lo < std.num.max(110, hi >> 3) { return src[i] }
+    let nw = brightness(src[i - width - 1])
+    let ne = brightness(src[i - width + 1])
+    let sw = brightness(src[i + width - 1])
+    let se = brightness(src[i + width + 1])
+    let dx = (sw + se - nw - ne).to_f32()
+    let dy = (nw + sw - ne - se).to_f32()
+    let least = dx.abs().min(dy.abs()) + 40.0
+    let px = (dx / least).clamp(-8.0, 8.0) * 256.0
+    let py = (dy / least).clamp(-8.0, 8.0) * 256.0
+    let cx = x.to_i64() * 256
+    let cy = y.to_i64() * 256
+    let ax = (px / 6.0).to_i64()
+    let ay = (py / 6.0).to_i64()
+    let bx = (px * 0.5).to_i64()
+    let by = (py * 0.5).to_i64()
+    let near = blend(between(src, width, height, cx - ax, cy - ay), between(src, width, height, cx + ax, cy + ay), 128)
+    let far = blend(between(src, width, height, cx - bx, cy - by), between(src, width, height, cx + bx, cy + by), 128)
+    let wide = blend(near, far, 128)
+    // The longer average may cross another edge. Fall back to the short one.
+    let value = brightness(wide)
+    let low = std.num.min(lo, std.num.min(std.num.min(nw, ne), std.num.min(sw, se)))
+    let high = std.num.max(hi, std.num.max(std.num.max(nw, ne), std.num.max(sw, se)))
+    if value < low || value > high { near } else { wide }
+}
+
+@inline(always) @overflow(wrap)
+priv fn brightness8(src: [u32], at: u64) -> simd<u32, 8> {
+    let p = std.simd.u32x8.load_slice(src, at)
+    let low = std.simd.u32x8.splat(255)
+    let r = p >> std.simd.u32x8.splat(16) & low
+    let g = p >> std.simd.u32x8.splat(8) & low
+    r + r + g * std.simd.u32x8.splat(5) + (p & low)
+}
+
+// Which of eight pixels lie on an edge. Repeats the test in soften.
+@inline(always) @overflow(wrap)
+priv fn edges8(src: [u32], width: u64, i: u64) -> u32 {
+    let center = brightness8(src, i)
+    let north = brightness8(src, i - width)
+    let south = brightness8(src, i + width)
+    let west = brightness8(src, i - 1)
+    let east = brightness8(src, i + 1)
+    let lo = std.simd.u32x8.min(center, std.simd.u32x8.min(std.simd.u32x8.min(north, south), std.simd.u32x8.min(west, east)))
+    let hi = std.simd.u32x8.max(center, std.simd.u32x8.max(std.simd.u32x8.max(north, south), std.simd.u32x8.max(west, east)))
+    let limit = std.simd.u32x8.max(std.simd.u32x8.splat(110), hi >> std.simd.u32x8.splat(3))
+    std.simd.boolx8.bitmask(hi - lo >= limit)
+}
+
+priv fn soften_edges(src: [u32], width: u64, mut out: Vec<u32>) needs { std.tasks.Tasks } {
+    let height = src.len() / width
+    let rows = out.slice_mut(0, src.len())
+    std.tasks.par_for_chunks_mut(mut rows, width) { y, mut row =>
+        let first = y * width
+        for x in 0..width { row[x] = src[first + x] }
+        if y == 0 || y + 1 == height { return }
+        let x: u64 = 1
+        while x + 1 < width {
+            if x + 9 > width {
+                row[x] = soften(src, width, height, x, y)
+                x += 1
+                continue
+            }
+            let found = edges8(src, width, first + x)
+            while found != 0 {
+                let k = x + found.trailing_zeros().to_u64()
+                found &= found - 1
+                row[k] = soften(src, width, height, k, y)
+            }
+            x += 8
+        }
+    }
+}
+
+// Rows handled by one task, which reuse one blended source row.
+priv const BAND: u64 = 16
+
+// Enlarge with bilinear filtering. Pixel centres map onto pixel centres.
+// Blend two source rows first, so each output pixel needs one more blend.
+@overflow(wrap)
+priv fn enlarge(src: [u32], width: u64, mut out: Vec<u32>, w: u64, h: u64) needs { std.tasks.Tasks } {
+    let height = src.len() / width
+    let columns = Vec.with_capacity<u32>(w)
+    for i in 0..w {
+        let u = std.num.clamp(((2 * i + 1) * width * 128 / w).to_i64() - 128, 0, (width - 1).to_i64() * 256)
+        columns.push(u.to_u32())
+    }
+    let rows = out.slice_mut(0, w * h)
+    std.tasks.par_for_chunks_mut(mut rows, w * BAND) { band, mut part =>
+        // One extra pixel repeats the right edge.
+        let line = Vec.filled<u32>(width + 1, 0)
+        for k in 0..part.len() / w {
+            let j = band * BAND + k
+            let v = std.num.clamp(((2 * j + 1) * height * 128 / h).to_i64() - 128, 0, (height - 1).to_i64() * 256)
+            let y = (v >> 8).to_u64()
+            let t = (v & 255).to_u32()
+            let top = src[y * width..(y + 1) * width]
+            let next = std.num.min(y + 1, height - 1) * width
+            let bottom = src[next..next + width]
+            for i in 0..width { line[i] = blend(top[i], bottom[i], t) }
+            line[width] = line[width - 1]
+            for i in 0..w {
+                let u = columns[i]
+                let x = (u >> 8).to_u64()
+                part[k * w + i] = blend(line[x], line[x + 1], u & 255)
+            }
+        }
+    }
+}

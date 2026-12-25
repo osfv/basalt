@@ -54,6 +54,8 @@ priv linear struct Display {
     width: i32 = 0
     height: i32 = 0
     text_height: i32 = 0
+    softened: Vec<u32> = []
+    enlarged: Vec<u32> = []
 }
 
 priv fn clear_display(mut display: Display) needs { Gdi } {
@@ -98,13 +100,45 @@ priv fn draw_frame(dc: u64, frame: basalt.Frame, width: i32, height: i32)
         || frame.height > 0x7fffffff || frame.pixels.len() != frame.width * frame.height {
         fail basalt.Error { message: "Invalid framebuffer dimensions for a 32-bit Windows bitmap" }
     }
-    let info = BitmapInfo { width: frame.width.to_i32(), height: -frame.height.to_i32() }
-    let rows = Gdi.stretch(dc, 0, 0, width, height, 0, 0, info.width, -info.height, frame.pixels, info, 0, SRCCOPY)
-    if rows == 0 { fail failed("StretchDIBits") }
+    draw_pixels(dc, frame.pixels, frame.width, frame.height, width, height)?
+}
+
+priv fn draw_pixels(dc: u64, pixels: [u32], columns: u64, rows: u64, width: i32, height: i32)
+    needs { Win, Gdi } fails { basalt.Error } {
+    let info = BitmapInfo { width: columns.to_i32(), height: -rows.to_i32() }
+    let lines = Gdi.stretch(dc, 0, 0, width, height, 0, 0, info.width, -info.height, pixels, info, 0, SRCCOPY)
+    if lines == 0 { fail failed("StretchDIBits") }
+}
+
+priv fn reserve(mut pixels: Vec<u32>, count: u64) {
+    if pixels.len() != count { pixels = Vec.filled<u32>(count, 0) }
+}
+
+// Soften the edges, then enlarge to the client area. GDI only repeats pixels
+// when it stretches. Diagnostic views keep their exact values.
+priv fn draw_smooth(mut display: Display, engine: basalt.Engine, width: i32, height: i32)
+    needs { Win, Gdi, std.tasks.Tasks } fails { basalt.Error } {
+    let frame = engine.frame
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if engine.mode != .Shaded || frame.width < 3 || frame.height < 3 || w < frame.width || h < frame.height
+        || frame.pixels.len() != frame.width * frame.height {
+        draw_frame(display.dc, frame, width, height)?
+        return
+    }
+    reserve(mut display.softened, frame.pixels.len())
+    soften_edges(frame.pixels, frame.width, mut display.softened)
+    if w == frame.width && h == frame.height {
+        draw_pixels(display.dc, display.softened, w, h, width, height)?
+        return
+    }
+    reserve(mut display.enlarged, w * h)
+    enlarge(display.softened, frame.width, mut display.enlarged, w, h)
+    draw_pixels(display.dc, display.enlarged, w, h, width, height)?
 }
 
 priv fn present(handle: u64, mut display: Display, engine: basalt.Engine,
-    client: Rect, hud: Hud, nav: Navigation) needs { Win, Gdi } fails { basalt.Error } {
+    client: Rect, hud: Hud, nav: Navigation) needs { Win, Gdi, std.tasks.Tasks } fails { basalt.Error } {
     let dc = Gdi.get_dc(handle)
     if dc == 0 { fail failed("GetDC") }
     defer { let _ = Gdi.release_dc(handle, dc) }
@@ -113,8 +147,8 @@ priv fn present(handle: u64, mut display: Display, engine: basalt.Engine,
     let geometry = layout(hud, w, h, Win.window_dpi(handle))
     let scale = geometry.scale
     prepare(mut display, dc, w, h, std.num.max(1, px(15, scale)))?
+    draw_smooth(mut display, engine, w, h)?
     let back = display.dc
-    draw_frame(back, engine.frame, w, h)?
     match hud.overlay {
         .Off => ()
         .Controls => controls(back, geometry)?

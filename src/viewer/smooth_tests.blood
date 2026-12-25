@@ -1,0 +1,46 @@
+namespace basalt_cli.viewer
+
+test "blending keeps channels apart and is exact at both ends" {
+    for (a, b) in [(0xff0000u32, 0x0000ffu32), (0xffffff, 0), (0x123456, 0xfedcba)] {
+        assert blend(a, b, 0) == a && blend(a, b, 256) == b && blend(a, a, 77) == a
+    }
+    assert blend(0xff00ff, 0x00ff00, 128) == 0x808080
+}
+
+test "softening leaves flat colour and faint texture alone and fades the stairs of an edge" {
+    provide { std.tasks.PoolTasks } {
+        let src = Vec.with_capacity<u32>(40 * 20)
+        for y in 0..20u64 {
+            // A shallow slope with one stair every eight pixels.
+            for x in 0..40u64 { src.push(if y > 5 + x / 8 { 0x202020 } else if (x + y) % 2 == 0 { 0xd0d0d0 } else { 0xd4d4d4 }) }
+        }
+        let out = Vec.filled<u32>(src.len(), 0)
+        soften_edges(src, 40, mut out)
+        let blended: u64 = 0
+        for y in 0..20u64 {
+            for x in 0..40u64 {
+                let i = y * 40 + x
+                let gap = y.to_i64() - (5 + x / 8).to_i64()
+                if gap < -2 || gap > 3 { assert out[i] == src[i] }
+                if out[i] & 255 > 0x30 && out[i] & 255 < 0xc0 { blended += 1 }
+            }
+        }
+        assert blended >= 20
+    }
+}
+
+test "enlarging keeps corners and flat colour and never overshoots" {
+    provide { std.tasks.PoolTasks } {
+        let src = [0xff0000u32, 0x00ff00, 0x0000ff, 0x123456]
+        for size in 2..9u64 {
+            let out = Vec.filled<u32>(size * size, 1)
+            enlarge(src, 2, mut out, size, size)
+            assert out[0] == src[0] && out[size - 1] == src[1]
+            assert out[size * (size - 1)] == src[2] && out[size * size - 1] == src[3]
+        }
+        let flat = Vec.filled<u32>(16 * 9, 0x336699)
+        let big = Vec.filled<u32>(37 * 21, 0)
+        enlarge(flat, 16, mut big, 37, 21)
+        for p in big { assert p == 0x336699 }
+    }
+}
