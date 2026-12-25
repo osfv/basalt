@@ -60,9 +60,10 @@ Keep the preset and seed fixed, then change `--time` to see the same terrain in 
     --seed 1337 --time sunset
 ```
 
-To load your own terrain, pass a [Talus heightmap](docs/talus.md) or a
-triangulated OBJ. Basalt reads 8- and 16-bit grayscale PNG, RAW, R16 and
+To load your own terrain, pass a [Talus heightmap](docs/talus.md) or an
+OBJ mesh. Basalt reads 8- and 16-bit grayscale PNG, RAW, R16 and
 float32 NPY. Keep the JSON sidecar beside the heightmap for scale and sea level.
+For NPY elevations in metres, add `--units metres` and the sample `--spacing`.
 
 ```powershell
 .\basalt.exe .\terrain.npy

@@ -5,7 +5,7 @@ basalt [OPTIONS] [TERRAIN]
 ```
 
 With no arguments Basalt opens seed 42 in the alpine viewer at golden hour.
-Pass one heightmap or triangulated OBJ to replace the generated world. Quote
+Pass one heightmap or OBJ mesh to replace the generated world. Quote
 paths and coordinate triples in PowerShell. Use `--help` or `--version` for a
 quick check.
 
@@ -74,7 +74,8 @@ back of an open mesh. Use the [controls](controls.md) to reset the camera.
 
 `--metadata FILE.json` selects a sidecar, `--spacing M` overrides sample
 spacing, and `--offset M` sets the elevation at normalized height zero.
-These three options require a heightmap. See [Talus imports](talus.md) for
+`--units metres` reads NPY samples as absolute elevations instead of
+normalized heights. These four options require a heightmap. See [Talus imports](talus.md) for
 units, defaults, format limits and byte order.
 
 ## Rendering and timing

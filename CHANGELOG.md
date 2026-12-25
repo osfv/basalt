@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Prepare OBJ geometry in parallel and skip clusters outside the view. A mesh
+  with 977,202 triangles renders about twice as fast at 960 × 540 on an
+  Intel Core i5-11400F. Existing triangle meshes render identically.
+- Import OBJ quads and larger polygons, including concave faces. Read
+  per-vertex colours and ignore points and lines.
+- Remove bright streaks along distant shorelines where reflections showed the
+  sky or far mountains through the bank.
+- Light shallow water by the bed beneath it. Shaded shores no longer have a
+  bright outline that flickers as the camera moves.
+- Add `--units metres` for NPY heightmaps with absolute elevations.
+
 ## 1.0.0
 
 First version of Basalt for Windows 11 x86-64.

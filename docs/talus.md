@@ -17,10 +17,10 @@ By default, `mountains.png` reads `mountains.json`. The browser's `stem_65.r16` 
 | --- | --- |
 | `.png` | 8-bit or 16-bit grayscale. Basalt checks chunk CRCs, inflates the exact expected byte count and reverses the five PNG filters, including Adam7 passes. The decoder reads both bytes of each 16-bit sample before converting to metres. It ignores display gamma. |
 | `.raw`, `.r16` | Headerless little-endian unsigned 16-bit values in row order. Supply dimensions in samples with `--size WIDTHxHEIGHT` when the sidecar omits them. The original Talus 3 and 4 browser filenames ending in `_65.r16` identify a 65 × 65 grid even without a sidecar. Basalt checks the exact file length. |
-| `.npy` | A two-dimensional float32 array with shape `(height, width)` and finite values in [0, 1]. Versions 1.0, 2.0 and 3.0, either byte order and C or Fortran layout are supported. Object arrays, pickles and additional dimensions are rejected. |
-| `.obj` | Triangulated geometry with three-component positions and optional UVs and vertex normals. Supports positive and relative indices, including Talus `v//vn` faces. Positions are already in metres. Grid options do not apply. Material libraries are ignored. |
+| `.npy` | A two-dimensional float32 array with shape `(height, width)` and finite values in [0, 1], or elevations in metres with `--units metres`. Versions 1.0, 2.0 and 3.0, either byte order and C or Fortran layout are supported. Object arrays, pickles and additional dimensions are rejected. |
+| `.obj` | Polygonal geometry with optional UVs, vertex normals and `x y z r g b` vertex colours. Basalt splits faces with up to 256 corners into triangles, including concave ones. Supports positive and relative indices, including Talus `v//vn` faces. Positions are already in metres. Grid options do not apply. Material libraries, points and lines are ignored. |
 
-Columns increase east along +X. Rows increase south along +Z. Elevation increases along +Y. The mesh loader preserves OBJ winding and splits vertices at UV and normal seams. For corners without normals, it averages the incident face normals weighted by triangle area.
+Columns increase east along +X. Rows increase south along +Z. Elevation increases along +Y. The mesh loader preserves OBJ winding and splits vertices at UV and normal seams. For corners without normals, it averages the incident face normals weighted by face area. Vertex colours are read as sRGB values from 0 to 1 and replace the procedural ground materials.
 
 An imported tile stops at its measured edges. You may see its outline from above or when looking across a narrow grid. Fly closer or narrow the field of view to fill the frame. Only generated terrain extends into procedural mountains beyond the grid.
 
@@ -46,11 +46,17 @@ Without metadata, Basalt assumes Talus 4 browser heights and 64 m spacing, or 63
 .\basalt.exe .\ridge.raw --size 257x129 --spacing 8 --offset -100 --elevation 600 --sea 0
 ```
 
+For survey data stored as float32 metres, use `--units metres`. The samples are absolute elevations, `--offset` is added to them and `--elevation` does not apply. Water defaults to 0 m. A sidecar supplies only dimensions, spacing and `sea_level_m`. Fill missing samples before importing, since Basalt rejects NaN.
+
+```powershell
+.\basalt.exe .\survey.npy --units metres --spacing 30
+```
+
 Scale flags override the corresponding metadata values. Dimensions must agree with the file and sidecar. Use `--no-water` to see terrain below the waterline.
 
 ## Limits
 
-Grid dimensions range from 2 to 8,192 samples per axis, with at most 4,198,401 samples in total. Heightmap files are limited to 64 MiB, sidecars to 1 MiB and NPY headers to 64 KiB. OBJ files can contain up to 2,097,151 distinct vertices and 4,194,304 triangles within 256 MiB. Triangulate polygonal faces before importing.
+Grid dimensions range from 2 to 8,192 samples per axis, with at most 4,198,401 samples in total. Heightmap files are limited to 64 MiB, sidecars to 1 MiB and NPY headers to 64 KiB. OBJ files can contain up to 2,097,151 distinct vertices and 4,194,304 triangles within 256 MiB.
 
 ## Reproduce the import check
 
