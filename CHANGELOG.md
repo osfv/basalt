@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Prepare OBJ geometry in parallel and skip clusters outside the view. A mesh
   with 977,202 triangles renders about twice as fast at 960 × 540 on an
