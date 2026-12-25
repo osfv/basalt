@@ -116,6 +116,9 @@ test "wider outer cells keep independent strides and continuous seams on both ax
         select_lod(mut g, v3(-28.5 + phase.to_f32() * 8.0, 9.0, 63.0), 8.0, 1.0)
         for c in g.chunks {
             if std.num.min(c.max_x, c.step) != std.num.min(c.max_z, c.step) { split = true }
+            // Distance never merges the wide cells beyond the primary grid.
+            if c.x < 32 || c.end_x >= 125 { assert std.num.min(c.max_x, c.step) == 1 }
+            if c.z < 32 || c.end_z >= 93 { assert std.num.min(c.max_z, c.step) == 1 }
         }
         r.begin()
         submit_grid(mut r, v, g, m, .Shaded)

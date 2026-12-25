@@ -64,10 +64,11 @@ priv fn select_lod(mut g: Grid, eye: Vec3, focal_pixels: f32, edge_pixels: f32) 
         let distance_to_eye = p.sub(eye).length()
         chunk.refine = distance_to_eye < g.detail.radius
         let ratio = distance_to_eye * factor
-        // Beyond the primary grid, one axis can span much wider cells.
-        // Preserve the silhouette there without oversampling the short axis.
-        chunk.max_x = if chunk.x < g.border || chunk.end_x >= g.width - g.border { 2 } else { 16 }
-        chunk.max_z = if chunk.z < g.border || chunk.end_z >= g.height - g.border { 2 } else { 16 }
+        // Beyond the primary grid, cells widen to over thirty times the usual
+        // size along one axis. Merging even two of them turns a group of
+        // spires into a single dome, so only simplify the other axis.
+        chunk.max_x = if chunk.x < g.border || chunk.end_x >= g.width - g.border { 1 } else { 16 }
+        chunk.max_z = if chunk.z < g.border || chunk.end_z >= g.height - g.border { 1 } else { 16 }
         let limit = std.num.max(chunk.max_x, chunk.max_z)
         let scaled = ratio * (16.0 / 17.0)
         let step: u64 = if scaled >= 16.0 { 16 }
