@@ -71,6 +71,7 @@ test "OBJ rejects malformed, nonfinite, degenerate, missing and out-of-bounds da
         "", "f 1 2", "f 0 1 2", "f 1 2 4", "f -4 1 2", "f 1 1 1",
         "f 1/ 2 3", "f 1/1 2 3", "f 1//1 2 3", "f 1///1 2 3", "f -9223372036854775808 2 3",
         "v NaN 0 0\nf 1 2 3", "v 0 1e500 0\nf 1 2 3", "vn 0 0 0\nf 1 2 3",
+        "v 0 0 0 1 0\nf 1 2 3", "v 0 0 0 1 0 2\nf 1 2 3", "v 0 0 0 NaN\nf 1 2 3", "vn 0 1 0 1\nf 1 2 3",
     ]
     for tail in faces { assert (try obj_mesh("$base$tail")).is_err() }
     let mesh = obj_mesh("${base}f 1\t3\t2")?
@@ -94,7 +95,7 @@ priv fn surface_area(mesh: basalt.Mesh) -> f32 {
 test "OBJ quads fan from their first corner and weight every normal equally" {
     let mesh = obj_mesh("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4")?
     let expected: Vec<u32> = [0, 1, 2, 0, 2, 3]
-    assert mesh.indices == expected && mesh.vertices.len() == 4
+    assert mesh.indices == expected && mesh.vertices.len() == 4 && !mesh.painted
     for v in mesh.vertices { assert v.normal == basalt.v3(0.0, 0.0, 1.0) }
 }
 
@@ -139,4 +140,11 @@ test "OBJ polygons keep their winding on every axis" {
             }
         }
     }
+}
+
+test "OBJ vertex colours become linear and a rational weight is ignored" {
+    let mesh = obj_mesh("v 0 0 0 1 0.5 0\nv 1 0 0 1.0\nv 0 1 0\nf 1 2 3")?
+    assert mesh.painted
+    assert mesh.vertices[0].color == basalt.v3(1.0, basalt.srgb_to_linear(0.5), 0.0)
+    assert mesh.vertices[1].color == basalt.v3(1.0, 1.0, 1.0)
 }

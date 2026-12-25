@@ -18,6 +18,8 @@ priv struct Obj {
     normals: Vec<basalt.Vec3>
     uvs: Vec<basalt.Vec2>
     generated: Vec<basalt.Vec3>
+    colors: Vec<basalt.Vec3>
+    painted: bool = false
     corners: Vec<Corner>
     lookup: std.BTreeMap<u64, u32>
     indices: Vec<u32>
@@ -27,6 +29,13 @@ priv fn number(token: str) -> f32 fails { basalt.Error } {
     let v = std.num.parse_f64(token) catch { _ => fail invalid("invalid vertex coordinate") }
     if !(v.abs() <= 100_000_000.0) { fail invalid("vertex coordinate is nonfinite or too large") }
     v.to_f32()
+}
+
+// Exporters store display colours. Lighting needs linear values.
+priv fn intensity(token: str) -> f32 fails { basalt.Error } {
+    let v = number(token)?
+    if v < 0.0 || v > 1.0 { fail invalid("vertex colours must be between 0 and 1") }
+    basalt.srgb_to_linear(v)
 }
 
 priv fn obj_index(token: str, length: u64) -> u64 fails { basalt.Error } {
@@ -128,12 +137,21 @@ priv fn obj_line(mut obj: Obj, line: view str) fails { basalt.Error } {
     if words.is_empty() { return }
     match words[0] {
         "v" | "vn" => {
-            if words.len() != 4 { fail invalid("expected three vertex coordinates") }
+            // A position can carry a rational weight or an RGB colour.
+            let extended = words[0] == "v" && (words.len() == 5 || words.len() == 7)
+            if words.len() != 4 && !extended { fail invalid("expected three vertex coordinates") }
             let point = basalt.v3(number(words[1])?, number(words[2])?, number(words[3])?)
             if words[0] == "v" {
                 if obj.positions.len() > MAX_VERTICES { fail invalid("too many OBJ positions") }
                 obj.positions.push(point)
                 obj.generated.push(basalt.Vec3 {})
+                if words.len() == 5 { let _ = number(words[4])? }
+                let color = basalt.v3(1.0, 1.0, 1.0)
+                if words.len() == 7 {
+                    color = basalt.v3(intensity(words[4])?, intensity(words[5])?, intensity(words[6])?)
+                    obj.painted = true
+                }
+                obj.colors.push(color)
             } else {
                 if (point == basalt.Vec3 {}) { fail invalid("zero-length vertex normal") }
                 if obj.normals.len() > MAX_VERTICES { fail invalid("too many OBJ normals") }
@@ -158,7 +176,7 @@ priv fn obj_line(mut obj: Obj, line: view str) fails { basalt.Error } {
 priv fn obj_mesh(text: str) -> basalt.Mesh fails { basalt.Error } {
     let obj = Obj {
         positions: [basalt.Vec3 {}], normals: [basalt.Vec3 {}], uvs: [basalt.Vec2 {}],
-        generated: [basalt.Vec3 {}], corners: [], lookup: std.BTreeMap.new(), indices: [],
+        generated: [basalt.Vec3 {}], colors: [basalt.Vec3 {}], corners: [], lookup: std.BTreeMap.new(), indices: [],
     }
     let at: u64 = 0
     let row: u64 = 1
@@ -176,9 +194,9 @@ priv fn obj_mesh(text: str) -> basalt.Mesh fails { basalt.Error } {
     let vertices = Vec.with_capacity<basalt.Vertex>(obj.corners.len())
     for v in obj.corners {
         let normal = if v.normal == 0 { obj.generated[v.position].normalize() } else { obj.normals[v.normal] }
-        vertices.push(basalt.Vertex { position: obj.positions[v.position], normal, uv: obj.uvs[v.uv] })
+        vertices.push(basalt.Vertex { position: obj.positions[v.position], normal, uv: obj.uvs[v.uv], color: obj.colors[v.position] })
     }
-    basalt.Mesh { vertices, indices: obj.indices }
+    basalt.Mesh { vertices, indices: obj.indices, painted: obj.painted }
 }
 
 /// Load a polygonal OBJ in its own coordinate system. Talus exports X east,
