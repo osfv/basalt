@@ -5,7 +5,8 @@
 - Move the water. Ripples drift with the wind above and below the surface, and
   cinematic exports loop without a seam. Stills are unchanged.
 - Pause the water with **T**. The viewer now keeps drawing moving water at up
-  to 30 FPS when idle.
+  to 30 FPS when idle, reusing the terrain from the last frame.
+- Stop redrawing a still view when the pointer merely passes over the window.
 
 ## 1.1.0
 

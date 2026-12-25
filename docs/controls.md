@@ -58,7 +58,8 @@ wireframe and diagnostic modes. Files use `basalt-<timestamp>.png`, with a
 numeric suffix if the name exists. Controls, statistics and notifications
 stay out of screenshots and cinematic exports.
 
-Water keeps moving while you rest, at up to 30 FPS to spare the CPU. The
+Water keeps moving while you rest, at up to 30 FPS. Only the
+water shading is repeated until the camera moves. The
 viewer waits for input in dry scenes, diagnostic modes and while the water is
 paused. Keep
 statistics visible to render continuously, or run `basalt --benchmark` for repeatable timing.
