@@ -6,15 +6,21 @@
 
 **A CPU-based 3D terrain engine written entirely in [Blood](https://github.com/anomalyco/blood).**
 
-[Build](#build-and-launch) · [Fly](#fly-the-camera) · [Gallery](docs/gallery.md) · [Performance](#performance) · [Film](#launch-film)
+[Download](#download) · [Build](#build-and-launch) · [Fly](#fly-the-camera) · [Gallery](docs/gallery.md) · [Performance](#performance) · [Film](#launch-film)
 
 </div>
 
 [![A turquoise lake winds between alpine ridges at dusk. Open the camera settings for this view.](docs/images/panorama.png)](docs/gallery.md#dusk-panorama)
 
+## Download
+
+[Download the latest release](https://github.com/osfv/basalt/releases/latest) for
+**Windows 11 x64** and double-click the EXE. It needs a CPU with AVX2 and no
+installer or other files.
+
 ## Build and launch
 
-On **Windows 11 x64**, install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22),
+To build from source, install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22),
 LLVM with LLD, the MSVC x64 build tools and the Windows SDK.
 Follow the [build guide](docs/build.md) to put `blood.exe`, `clang.exe` and
 `lld-link.exe` on `PATH`. Then run these commands in PowerShell from the
@@ -92,16 +98,16 @@ or [encode the frames with FFmpeg](docs/cli.md#rendering-and-timing).
 
 ## Performance
 
-Run `.\basalt.exe --benchmark` to test your CPU. For [Basalt 1.0.0](CHANGELOG.md),
-we measured the alpine scene on an **Intel Core i5-11400F** with 12 render
-workers, 16 GB of RAM and Windows 11.
+Run `.\basalt.exe --benchmark` to test your CPU. We measured the alpine scene
+on an **Intel Core i5-11400F** with 12 render workers, 16 GB of RAM and
+Windows 11. Both versions ran in turn, with other applications open.
 
-| Render settings | Avg. FPS | p95 (ms) |
-| --- | ---: | ---: |
-| Medium · 960 × 540 | 108.66 | 10.46 |
-| High · 1280 × 720 | 49.92 | 22.54 |
-| Medium · 1920 × 1080 | 31.22 | 36.32 |
-| High · 1920 × 1080 | 23.81 | 47.28 |
+| Render settings | 1.1.0 FPS | 1.2.0 FPS | 1.2.0 p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Medium · 960 × 540 | 91.52 | 113.17 | 10.26 |
+| High · 1280 × 720 | 44.26 | 57.74 | 19.71 |
+| Medium · 1920 × 1080 | 26.88 | 34.00 | 38.04 |
+| High · 1920 × 1080 | 20.73 | 25.19 | 48.29 |
 
 Each row shows the middle of three runs. The [benchmark](docs/performance.md)
 times 120 frames after 12 warmups along a fixed camera path (seed `42`).
