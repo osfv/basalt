@@ -26,3 +26,10 @@ test "adaptive resolution is limited to the viewer" {
     }
     assert (try check_args(cli.parse<Args>(["--adaptive", "--export", "film.png"])?)).is_err()
 }
+
+test "units accept both spellings and require a heightmap" {
+    assert read_units(cli.parse<Args>(["dem.npy", "--units", "meters"])?)? == .Metres
+    assert read_units(cli.parse<Args>([])?)? == .Normalized
+    assert (try check_args(cli.parse<Args>(["--units", "metres"])?)).is_err()
+    assert (try check_args(cli.parse<Args>(["dem.npy", "--units", "feet"])?)).is_err()
+}

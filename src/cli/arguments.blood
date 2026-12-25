@@ -13,7 +13,7 @@ namespace basalt_cli
         """
 )
 priv struct Args {
-    @cli.Command(positional: true, value_name: "TERRAIN", help: "Grayscale PNG, RAW, R16, NPY or triangulated OBJ")
+    @cli.Command(positional: true, value_name: "TERRAIN", help: "Grayscale PNG, RAW, R16, NPY or OBJ")
     input: Option<str>
     @cli.Command(section: "View", value_name: "WxH", help: "Output size or maximum interactive resolution")
     resolution: Option<str>
@@ -61,6 +61,8 @@ priv struct Args {
     spacing: Option<f32>
     @cli.Command(section: "Heightmaps", value_name: "M", help: "Elevation represented by a zero sample")
     offset: Option<f32>
+    @cli.Command(section: "Heightmaps", default: "normalized", help: "NPY samples: normalized (0 to 1) or metres")
+    units: str
     @cli.Command(section: "Light", default: "golden", help: "dawn, noon, golden, dusk (sunset) or night")
     time: str
     @cli.Command(section: "Light", value_name: "DEG", help: "Sun direction clockwise from north")
@@ -125,6 +127,13 @@ priv fn parse_position(s: str, name: str) -> basalt.Vec3 fails { basalt.Error } 
 priv fn bounded(value: f32, lo: f32, hi: f32, name: str) fails { basalt.Error } {
     if !(value >= lo && value <= hi) {
         fail invalid_arg("$name needs a finite number between ${lo.to_f64()} and ${hi.to_f64()}.")
+    }
+}
+
+priv fn read_units(a: Args) -> basalt.imports.Units fails { basalt.Error } {
+    match a.units.ascii_lower_str() {
+        "normalized" => .Normalized, "metres" | "meters" => .Metres,
+        _ => fail invalid_arg("Unknown units '${a.units}'. Use normalized or metres."),
     }
 }
 

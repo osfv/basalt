@@ -32,6 +32,7 @@ priv fn check_args(a: Args) fails { basalt.Error } {
     if a.input.is_none() && (a.metadata.is_some() || a.spacing.is_some() || a.offset.is_some()) {
         fail invalid_arg("--metadata, --spacing and --offset need a heightmap.")
     }
+    if read_units(a)? == .Metres && a.input.is_none() { fail invalid_arg("--units needs an NPY heightmap.") }
     if a.input.is_some() && (a.scale.is_some() || a.persistence.is_some() || a.lacunarity.is_some()
         || a.erosion.is_some() || a.smoothing.is_some()) {
         fail invalid_arg("Generation controls do not apply to imported files. Use --spacing to set the cell size.")
@@ -55,7 +56,7 @@ priv fn build_scene(a: Args, cfg: basalt.Settings) -> basalt.Scene needs { std.t
     if a.input is .Some(path) {
         let options = basalt.imports.Options {
             width, height, metadata: if a.metadata is .Some(file) { file.clone() } else { "" }
-            elevation: a.elevation, offset: a.offset, spacing: a.spacing, sea: a.sea
+            elevation: a.elevation, offset: a.offset, spacing: a.spacing, sea: a.sea, units: read_units(a)?
         }
         if path.ascii_lower_str().ends_with(".obj") {
             let mesh = basalt.imports.load_mesh(path, options)?
