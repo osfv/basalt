@@ -2,7 +2,7 @@ namespace basalt_cli
 
 @derive(cli.Command)
 @cli.Command(
-    name: "basalt", version: "1.0.0", about: "Render and explore 3D terrain on the CPU.",
+    name: "basalt", version: "1.1.0", about: "Render and explore 3D terrain on the CPU.",
     after_help: """
         Click to look around. Move with WASD. F1 shows controls.
 
