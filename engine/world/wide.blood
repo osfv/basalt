@@ -164,12 +164,9 @@ priv fn wide_scatter(v: View, color: Wide3, dir: Wide3, distance: simd<f32, 8>, 
     color.lerp(haze, fog)
 }
 
-priv fn wide_ground(v: View, ray: Wide3, depth: simd<f32, 8>, tint: Wide3, maps: Patterns) -> Wide3 {
+priv fn wide_ground(v: View, ray: Wide3, dir: Wide3, len: simd<f32, 8>, t: simd<f32, 8>, tint: Wide3, maps: Patterns) -> Wide3 {
     let one = wide(1.0)
     let size = wide(v.inv_size)
-    let t = one / depth
-    let len = std.simd.f32x8.sqrt(ray.dot(ray))
-    let dir = ray.scale(one / len)
     let p = wide3(v.eye).add(ray.scale(t))
     let u = (p.x + wide(0.36) * p.y) * size
     let z = (p.z - wide(0.81) * p.y) * size
@@ -203,9 +200,8 @@ priv fn wide_ground(v: View, ray: Wide3, depth: simd<f32, 8>, tint: Wide3, maps:
     wide_scatter(v, color, dir, t * len, p.y)
 }
 
-priv fn wide_sky(light: Light, ray: Wide3, maps: Patterns) -> Wide3 {
+priv fn wide_sky(light: Light, dir: Wide3, maps: Patterns) -> Wide3 {
     let one = wide(1.0)
-    let dir = ray.scale(one / std.simd.f32x8.sqrt(ray.dot(ray)))
     let h = std.simd.f32x8.max(dir.y, wide(0.0))
     let direct = wide3(light.direct)
     let alignment = wide_saturate(dir.dot(wide3(light.sun)))
@@ -236,40 +232,191 @@ priv fn wide_code(x: simd<f32, 8>, exposure: f32) -> [i32; 8] {
     std.simd.i32x8.to_array(std.simd.i32x8.clamp(level, 0, 16384))
 }
 
-// Shade a block that holds only land or only sky above the water. Returns
-// false for any other block and leaves it to the scalar path.
-priv fn resolve_block(mut pixels: [u32], v: View, start: Vec3, x: u64, samples: [Sample], maps: Patterns, curve: [u8]) -> bool {
-    let first = x.to_f32()
-    let column = wide(first) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+@inline(always)
+priv fn wide_waves(p: Wide3, v: View, width: simd<f32, 8>, maps: Patterns) -> (Wide3, simd<f32, 8>, simd<f32, 8>) {
+    let c = v.current
+    let one = wide(1.0)
+    let x = p.x * wide(v.inv_size)
+    let y = p.z * wide(v.inv_size)
+    let wave = wide_drift(maps, x, y, -0.00018, 0.00042, c, false) * (one - wide(0.92) * wide_ramp(0.001, 0.011, width))
+    let swell = wide_drift(maps, x, y, 0.00031, 0.00074, c, true) * (one - wide(0.86) * wide_ramp(0.002, 0.02, width))
+    let slope = Wide3 { x: wave * wide(0.024), y: one, z: swell * wide(0.020) + wave * wide(0.029) }
+    (slope.scale(one / std.simd.f32x8.sqrt(slope.dot(slope))), wave, swell)
+}
+
+@inline(always)
+priv fn wide_ripple(maps: Patterns, x: simd<f32, 8>, y: simd<f32, 8>, swell: bool) -> simd<f32, 8> {
+    if swell { wide_field(maps.wind, x * wide(2.3) - y, y * wide(5.7) + wide(0.53) * x) }
+    else { wide_field(maps.wind, x * wide(8.2) + y, y * wide(18.4)) }
+}
+
+@inline(always)
+priv fn wide_drift(maps: Patterns, x: simd<f32, 8>, y: simd<f32, 8>, dx: f32, dy: f32, c: Current, swell: bool) -> simd<f32, 8> {
+    let still = wide_ripple(maps, x + wide(dx * c.near), y - wide(dy * c.near), swell)
+    if c.fresh == 0.0 { return still }
+    wide(c.old) * still + wide(c.fresh) * wide_ripple(maps, x + wide(dx * c.far), y - wide(dy * c.far), swell)
+}
+
+priv fn wide_glint(light: Light, reflected: Wide3, maps: Patterns) -> Wide3 {
+    let glint = wide_saturate(reflected.dot(wide3(light.sun)))
+    let specular = wide_fourth(wide_fourth(wide_fourth(glint)))
+    wide_sky(light, reflected, maps).scale(wide(0.57)).add(wide3(light.direct).scale(specular * wide(0.42)))
+}
+
+@inline(always)
+priv fn lanes(x: simd<f32, 8>) -> [f32; 8] { std.simd.f32x8.to_array(x) }
+
+@inline(always)
+priv fn load3(x: [f32; 8], y: [f32; 8], z: [f32; 8]) -> Wide3 {
+    Wide3 { x: std.simd.f32x8.from_array(x), y: std.simd.f32x8.from_array(y), z: std.simd.f32x8.from_array(z) }
+}
+
+// Mirror texels, and rays that miss the mirror image, are looked up one lane
+// at a time. The sky and haze around them are shaded together.
+priv fn wide_reflection(mirror: Reflection, scene: Scene, v: View, p: Wide3, ray: Wide3, reflected: Wide3, maps: Patterns) -> Wide3 {
+    let m = mirror.matrix
+    let w = wide3(m.d.xyz()).dot(ray)
+    let u = wide(0.5) + wide(0.5) * wide3(m.a.xyz()).dot(ray) / w
+    let z = wide(0.5) - wide(0.5) * wide3(m.b.xyz()).dot(ray) / w
+    let zero = wide(0.0)
+    let one = wide(1.0)
+    let outside = if mirror.active {
+        std.simd.boolx8.bitmask((w <= zero) | (u < zero) | (u > one) | (z < zero) | (z > one))
+    } else { 255u32 }
+    let us = lanes(u)
+    let zs = lanes(z)
+    let depths = [1.0f32; 8]
+    let alphas = [0.0f32; 8]
+    let r = [0.0f32; 8]
+    let g = r
+    let b = r
+    for i in 0..LANES {
+        if outside >> i.to_u32() & 1 != 0 { continue }
+        let (sample, alpha) = mirror_sample(mirror, us[i], zs[i] - 1.0 / mirror.buffer.height.to_f32())
+        alphas[i] = alpha
+        depths[i] = sample.depth
+        r[i] = sample.color.x
+        g[i] = sample.color.y
+        b[i] = sample.color.z
+    }
+    let alpha = std.simd.f32x8.from_array(alphas)
+    let length = alpha / (std.simd.f32x8.from_array(depths) * w)
+    let away = Wide3 { x: p.x - wide(v.eye.x), y: p.y - wide(v.eye.y), z: p.z - wide(v.eye.z) }
+    let d = std.simd.f32x8.max(length - std.simd.f32x8.sqrt(away.dot(away)), zero)
+    let land = wide_scatter(v, load3(r, g, b).scale(one / alpha), ray, d, wide(scene.sea) + d * ray.y).scale(wide(0.88))
+    let full = alpha >= wide(0.9999)
+    if std.simd.boolx8.all(full) { return land }
+    let glint = wide_glint(v.light, reflected, maps)
+    let edge = pick3(alpha <= wide(0.0001), glint, glint.lerp(land, alpha))
+    let color = pick3(full, land, edge)
+    if outside == 0 { return color }
+    let cr = lanes(color.x)
+    let cg = lanes(color.y)
+    let cb = lanes(color.z)
+    let px = lanes(p.x)
+    let pz = lanes(p.z)
+    let py = lanes(p.y)
+    let rx = lanes(ray.x)
+    let ry = lanes(ray.y)
+    let rz = lanes(ray.z)
+    for i in 0..LANES {
+        if outside >> i.to_u32() & 1 == 0 { continue }
+        if reflect_ground(scene, v, v3(px[i], py[i], pz[i]), v3(rx[i], ry[i], rz[i])) is .Some(hit) {
+            let c = hit.scale(0.88)
+            cr[i] = c.x
+            cg[i] = c.y
+            cb[i] = c.z
+        }
+    }
+    load3(cr, cg, cb)
+}
+
+priv fn wide_lake(scene: Scene, image: Reflection, v: View, dir: Wide3, p: Wide3, ray_depth: simd<f32, 8>, maps: Patterns) -> Wide3 {
+    let zero = wide(0.0)
+    let one = wide(1.0)
+    let px = lanes(p.x)
+    let pz = lanes(p.z)
+    let below = lanes(ray_depth)
+    let r = [0.0f32; 8]
+    let g = r
+    let b = r
+    for i in 0..LANES {
+        let at = v3(px[i], v.sea, pz[i])
+        below[i] = column_depth(scene, at, below[i]) * v.inv_size
+        if below[i] < 0.0052 {
+            let bed = bed_color(scene, at)
+            r[i] = bed.x
+            g[i] = bed.y
+            b[i] = bed.z
+        }
+    }
+    let depth = std.simd.f32x8.from_array(below)
+    let bed = load3(r, g, b)
+    let steep = dir.y * dir.y
+    let width = wide((v.eye.y - v.sea) * v.pixel_scale) / std.simd.f32x8.max(steep, wide(0.0000001))
+    let (n, wave, swell) = wide_waves(p, v, width, maps)
+    let cos_i = wide_saturate(zero - dir.dot(n))
+    let reflected = dir.add(n.scale(wide(2.0) * cos_i))
+    let fresnel = wide(0.034) + wide(0.92) * wide_fourth(one - cos_i)
+    // The scalar version of this part is water_body.
+    let shine = bed.dot(wide3(v3(0.2126, 0.7152, 0.0722)))
+    let sunlit = wide_ramp(0.0, 0.118 * luminance(v.light.direct), shine)
+    let tint = wide3(v3(0.010, 0.089, 0.077)).lerp(wide3(v3(0.046, 0.241, 0.175)), (one - wide_ramp(0.0, 0.0052, depth)) * sunlit)
+    let ambient = wide3(v.light.ambient).scale(wide(2.0) + wide(0.28) * swell)
+    let water = Wide3 { x: tint.x * ambient.x, y: tint.y * ambient.y, z: tint.z * ambient.z }
+        .lerp(bed, wide(0.8) * (one - wide_ramp(0.0, 0.0003, depth)))
+    let foam = (one - wide_ramp(0.0, 0.00027, depth)) * (wide(0.046) + wide(0.036) * wave) * sunlit
+    let room = std.simd.f32x8.min(depth, ray_depth * wide(v.inv_size))
+    let up = zero - dir.y
+    let strength = wide_ramp(0.0, 0.0031, room) * (wide(0.36) + wide(0.37) * wide_ramp(0.0, 0.19, up))
+    let ray = Wide3 { x: dir.x, y: up, z: dir.z }.lerp(reflected, strength)
+    let height = wide(v.eye.y - v.sea)
+    let travel = wide(0.26) * std.simd.f32x8.min(ray_depth, wide(scene.extent))
+    let lowest = std.simd.f32x8.max(ray.y, up * height / (height + travel))
+    ray.y = pick(ray.y < up, lowest, ray.y)
+    let reflection = wide_reflection(image, scene, v, p, ray, reflected, maps)
+    water.lerp(reflection, fresnel).lerp(wide3(v.light.horizon), foam)
+}
+
+// Shade a block that holds only land, only sky or only water, seen from above
+// the water. Returns false for any other block and leaves it to the scalar
+// path. With ripples set, land and sky keep their pixels from the last frame.
+priv fn resolve_block(
+    mut pixels: [u32], scene: Scene, mirror: Reflection, v: View, start: Vec3, x: u64,
+    samples: [Sample], maps: Patterns, curve: [u8], ripples: bool,
+) -> bool {
+    let one = wide(1.0)
+    let column = wide(x.to_f32()) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
     let ray = wide3(start).add(wide3(v.right).scale(column))
     let s = samples[0..LANES]
     let depth = std.simd.f32x8.from_array([
         s[0].depth, s[1].depth, s[2].depth, s[3].depth, s[4].depth, s[5].depth, s[6].depth, s[7].depth,
     ])
-    let empty = std.simd.boolx8.bitmask(depth == wide(0.0))
-    if empty != 0 && empty != 255 { return false }
+    let sky = depth == wide(0.0)
+    let t = pick(sky, wide(std.f32.INFINITY), one / depth)
+    let wet: u32 = 0
+    let tw = t
     if v.water {
-        let down = ray.y < wide(-1e-6)
-        let wet = if empty == 0 { down & (wide(v.sea - v.eye.y) / ray.y < wide(1.0) / depth) } else { down }
-        if std.simd.boolx8.any(wet) { return false }
+        tw = wide(v.sea - v.eye.y) / ray.y
+        wet = std.simd.boolx8.bitmask((ray.y < wide(-1e-6)) & (tw < t))
     }
-    let color = if empty == 0 {
-        let tint = Wide3 {
-            x: std.simd.f32x8.from_array([
-                s[0].color.x, s[1].color.x, s[2].color.x, s[3].color.x,
-                s[4].color.x, s[5].color.x, s[6].color.x, s[7].color.x,
-            ])
-            y: std.simd.f32x8.from_array([
-                s[0].color.y, s[1].color.y, s[2].color.y, s[3].color.y,
-                s[4].color.y, s[5].color.y, s[6].color.y, s[7].color.y,
-            ])
-            z: std.simd.f32x8.from_array([
-                s[0].color.z, s[1].color.z, s[2].color.z, s[3].color.z,
-                s[4].color.z, s[5].color.z, s[6].color.z, s[7].color.z,
-            ])
-        }
-        wide_ground(v, ray, depth, tint, maps)
-    } else { wide_sky(v.light, ray, maps) }
+    if wet == 0 && ripples { return true }
+    let empty = std.simd.boolx8.bitmask(sky)
+    if wet != 255 && (wet != 0 || (empty != 0 && empty != 255)) { return false }
+    let len = std.simd.f32x8.sqrt(ray.dot(ray))
+    let dir = ray.scale(one / len)
+    let color = if wet != 0 {
+        let surface = wide3(v.eye).add(ray.scale(tw))
+        let water = wide_lake(scene, mirror, v, dir, surface, (tw - t) * ray.y, maps)
+        wide_scatter(v, water, dir, tw * len, wide(v.sea))
+    } else if empty == 0 {
+        let tint = load3(
+            [s[0].color.x, s[1].color.x, s[2].color.x, s[3].color.x, s[4].color.x, s[5].color.x, s[6].color.x, s[7].color.x],
+            [s[0].color.y, s[1].color.y, s[2].color.y, s[3].color.y, s[4].color.y, s[5].color.y, s[6].color.y, s[7].color.y],
+            [s[0].color.z, s[1].color.z, s[2].color.z, s[3].color.z, s[4].color.z, s[5].color.z, s[6].color.z, s[7].color.z],
+        )
+        wide_ground(v, ray, dir, len, t, tint, maps)
+    } else { wide_sky(v.light, dir, maps) }
     let r = wide_code(color.x, v.exposure)
     let g = wide_code(color.y, v.exposure)
     let b = wide_code(color.z, v.exposure)

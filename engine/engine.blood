@@ -110,7 +110,7 @@ priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [
         while x < width {
             let end = std.num.min(x + LANES, width)
             if !blocks || end - x < LANES
-                || !resolve_block(mut pixels[x..end], v, start, x, samples[row + x..row + end], maps, curve)
+                || !resolve_block(mut pixels[x..end], scene, mirror, v, start, x, samples[row + x..row + end], maps, curve, false)
             {
                 for i in x..end {
                     let ray = start.add(v.right.scale(i.to_f32()))
@@ -142,13 +142,23 @@ priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [
 priv fn ripple_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [Sample], mirror: Reflection, maps: Patterns, curve: [u8]) {
     let start = v.forward.add(v.up.scale(y.to_f32()))
     let row = y * pixels.len()
-    for x in 0..pixels.len() {
-        let ray = start.add(v.right.scale(x.to_f32()))
-        if ray.y >= -1e-6 { continue }
-        let s = samples[row + x]
-        let t = if s.depth == 0.0 { std.f32.INFINITY } else { 1.0 / s.depth }
-        if (v.sea - v.eye.y) / ray.y >= t { continue }
-        pixels[x] = resolve_pixel(v, shade(scene, mirror, v, ray, s, maps), curve)
+    let width = pixels.len()
+    let x: u64 = 0
+    while x < width {
+        let end = std.num.min(x + LANES, width)
+        if end - x < LANES
+            || !resolve_block(mut pixels[x..end], scene, mirror, v, start, x, samples[row + x..row + end], maps, curve, true)
+        {
+            for i in x..end {
+                let ray = start.add(v.right.scale(i.to_f32()))
+                if ray.y >= -1e-6 { continue }
+                let s = samples[row + i]
+                let t = if s.depth == 0.0 { std.f32.INFINITY } else { 1.0 / s.depth }
+                if (v.sea - v.eye.y) / ray.y >= t { continue }
+                pixels[i] = resolve_pixel(v, shade(scene, mirror, v, ray, s, maps), curve)
+            }
+        }
+        x = end
     }
 }
 
