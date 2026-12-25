@@ -132,3 +132,38 @@ test "wider outer cells keep independent strides and continuous seams on both ax
     }
     assert split
 }
+
+test "a smaller view coarsens only the chunks clear of the waterline" {
+    let v = patch_vertices(129, 65)
+    // The first two columns of chunks dip below zero. The others are above.
+    for p in mut v { p.position.y += if p.position.x < 64.0 { -3.0f32 } else { 20.0f32 } }
+    let g = Grid.new(v, 129, 65, 1.0)
+    let camera = Camera { position: v3(64.0, 60.0, 180.0) }
+    choose_lod(mut g, 720, camera, 7.5)
+    let before = Vec.new<(u64, f32)>()
+    for c in g.chunks { before.push((c.step, c.morph)) }
+    coarsen_above(mut g, 240, camera, 7.5, 0.0)
+    let coarser: u64 = 0
+    for i in 0..g.chunks.len() {
+        let c = g.chunks[i]
+        let (step, morph) = before[i]
+        if c.bounds.lo.y <= 0.0 { assert c.step == step && c.morph == morph }
+        else {
+            assert c.step >= step
+            if c.step > step { coarser += 1 }
+        }
+    }
+    assert coarser > 0
+    // Selecting again for the main view leaves nothing of the smaller one.
+    choose_lod(mut g, 720, camera, 7.5)
+    for i in 0..g.chunks.len() {
+        let (step, morph) = before[i]
+        assert g.chunks[i].step == step && g.chunks[i].morph == morph
+    }
+}
+
+test "distance to a box is zero inside and reaches its nearest corner outside" {
+    let box = Aabb { lo: v3(0.0, 0.0, 0.0), hi: v3(2.0, 2.0, 2.0) }
+    assert box.distance(v3(1.0, 1.0, 1.0)) == 0.0
+    assert box.distance(v3(5.0, 6.0, 1.0)) == 5.0
+}

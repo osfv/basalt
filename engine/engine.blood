@@ -216,14 +216,10 @@ pub fn render_frame(mut e: Engine) -> Timings needs { std.tasks.Tasks } {
     // Only clip Z is reversed. Depth testing continues to use reciprocal W.
     let z = near / (far - near)
     projection.c = Vec4 { z, w: z * far }
-    // Both views must clip the same surface. Selecting LOD from the smaller
-    // mirror would change the relief and move the reflected shoreline.
-    if e.grid_width > 0 {
-        let target: f32 = match e.settings.quality { .Low => 19.0, .Medium => 13.0, .High => 7.5, .Ultra => 2.0 }
-        choose_lod(mut e.scene.grid, e.buffer.height, c, target)
-    }
+    let target: f32 = match e.settings.quality { .Low => 19.0, .Medium => 13.0, .High => 7.5, .Ultra => 2.0 }
+    if e.grid_width > 0 { choose_lod(mut e.scene.grid, e.buffer.height, c, target) }
     let selected = std.perf.now_ns()
-    reflect_scene(mut e, projection)
+    reflect_scene(mut e, projection, target)
     let reflected = std.perf.now_ns()
     let matrix = projection.mul(c.view_matrix())
     if e.settings.serial { e.buffer.begin() } else { reset_geometry(mut e.buffer) }

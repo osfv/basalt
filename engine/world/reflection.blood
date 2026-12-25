@@ -27,7 +27,7 @@ priv fn prepare_terrain(mut r: Raster, mut batches: Vec<Raster>, grid: Grid, ver
     }
 }
 
-priv fn reflect_scene(mut e: Engine, projection: Mat4) needs { std.tasks.Tasks } {
+priv fn reflect_scene(mut e: Engine, projection: Mat4, edge_pixels: f32) needs { std.tasks.Tasks } {
     let camera = e.camera
     let sea = e.scene.sea
     let side: f32 = if camera.position.y > sea { 1.0 } else { -1.0 }
@@ -48,8 +48,14 @@ priv fn reflect_scene(mut e: Engine, projection: Mat4) needs { std.tasks.Tasks }
     e.mirror.matrix = matrix
     let serial = e.settings.serial
     if serial { e.mirror.buffer.begin() } else { reset_geometry(mut e.mirror.buffer) }
+    // Both views must clip the same surface, or the reflected shoreline would
+    // move. Only land clear of the water may match the smaller image. Seen
+    // from below the surface, the whole image shows the bed.
+    let above = side > 0.0
+    if above { coarsen_above(mut e.scene.grid, e.mirror.buffer.height, e.camera, edge_pixels, sea) }
     prepare_terrain(mut e.mirror.buffer, mut e.mirror.batches, e.scene.grid, e.scene.mesh.vertices,
         matrix, .Shaded, serial)
+    if above { choose_lod(mut e.scene.grid, e.buffer.height, e.camera, edge_pixels) }
     draw_scene(mut e.mirror.buffer, e.scene.texture, false, serial, e.mirror.batches)
 }
 

@@ -15,6 +15,11 @@ pub fn Aabb.grow(mut box: Aabb, p: Vec3) {
 
 pub fn Aabb.center(box: Aabb) -> Vec3 { box.lo.lerp(box.hi, 0.5) }
 
+/// Distance from a point to the nearest part of the box, zero inside it.
+pub fn Aabb.distance(box: Aabb, p: Vec3) -> f32 {
+    v3(p.x.clamp(box.lo.x, box.hi.x), p.y.clamp(box.lo.y, box.hi.y), p.z.clamp(box.lo.z, box.hi.z)).sub(p).length()
+}
+
 pub struct Frustum {
     pub planes: [Vec4; 6]
 }
