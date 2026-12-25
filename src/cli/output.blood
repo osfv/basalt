@@ -29,7 +29,9 @@ priv fn sequence(mut e: basalt.Engine, dir: str, duration: f32, fps: u64)
     let count = std.num.max(1u64, (duration * fps.to_f32()).round().to_u64())
     for i in 0..count { check_destination(frame_path(dir, i))? }
     for i in 0..count {
-        e.camera = basalt.cinematic(e, i.to_f32() / count.to_f32())
+        let t = i.to_f32() / count.to_f32()
+        e.camera = basalt.cinematic(e, t)
+        basalt.flow_clip(mut e, t, duration)
         basalt.render(mut e)
         let path = frame_path(dir, i)
         basalt.capture(e, path)?
