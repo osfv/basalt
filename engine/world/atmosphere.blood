@@ -121,11 +121,14 @@ priv fn sky(light: Light, dir: Vec3, maps: Patterns) -> Vec3 {
     let disk = ramp(0.999916, 0.999949, alignment)
     let color = clear.add(glow).add(light.direct.scale(5.5 * disk))
     if h <= 0.004 { return color.lerp(light.ambient.scale(0.32), ramp(0.0, 0.74, -dir.y)) }
+    // Clouds fade out completely just above the horizon.
+    if h <= 0.012 { return color }
     let distance = 0.213 / (h + 0.11)
     let uv = v2(dir.x * distance + dir.z * 0.12 + 0.186, dir.z * distance + 0.017)
     let cloud = field(maps.clouds, uv.x, uv.y)
     let detail = field(maps.clouds, uv.x * 2.8 + 0.7, uv.y * 3.9 - 0.2)
     let density = ramp(0.035, 0.43, cloud + 0.26 * detail) * ramp(0.012, 0.17, h)
+    if density == 0.0 { return color }
     let lit = light.ambient.scale(1.30).add(light.direct.scale(0.24 + 0.16 * sunset))
     let vapor = lit.scale(1.14 - 0.77 * cloud + 0.28 * detail)
     color.lerp(vapor, 0.65 * density)
@@ -185,10 +188,13 @@ priv fn shade(scene: Scene, mirror: Reflection, v: View, ray: Vec3, s: Sample, m
     // Fade detail beyond its sampling limit. Use a second projection so
     // cliffs nearly parallel to one texture plane still show fractures.
     let width = t * v.pixel_scale
-    let grain = field(maps.stone, u * 8.3, z * 8.3) * (1.0 - ramp(0.00017, 0.00095, width))
+    let grain = if width < 0.00095 {
+        field(maps.stone, u * 8.3, z * 8.3) * (1.0 - ramp(0.00017, 0.00095, width))
+    } else { 0.0 }
     let strata = (p.y + 0.23 * p.x + 0.16 * p.z) * v.inv_size
-    let mottling = field(maps.stone, u * 1.76 + z * 1.4, strata * 4.7 + 0.06 * z)
-        * (1.0 - ramp(0.0006, 0.0024, width))
+    let mottling = if width < 0.0024 {
+        field(maps.stone, u * 1.76 + z * 1.4, strata * 4.7 + 0.06 * z) * (1.0 - ramp(0.0006, 0.0024, width))
+    } else { 0.0 }
     let grit = if width < 0.00018 {
         field(maps.stone, u * 26.0 + z * 9.0, strata * 36.0) * (1.0 - ramp(0.00004, 0.00018, width))
     } else { 0.0 }
