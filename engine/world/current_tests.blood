@@ -1,0 +1,54 @@
+namespace basalt
+
+test "the current starts still, ends where it began and keeps its contrast" {
+    let start = current(0.0, WATER_PERIOD)
+    assert start.old == 1.0 && start.fresh == 0.0 && start.near == 0.0
+    let end = current(0.9999, WATER_PERIOD)
+    assert end.fresh > 0.999 && end.old < 0.001 && end.far.abs() < 0.01
+    for i in 1..100u64 {
+        let c = current(i.to_f32() * 0.01, WATER_PERIOD)
+        assert (c.old * c.old + c.fresh * c.fresh - 1.0).abs() < 0.0001
+        assert (c.near - c.far - WATER_PERIOD).abs() < 0.0001
+        // Copies in a very short loop overlap, so their weights sum to one.
+        let brief = current(i.to_f32() * 0.01, 0.01)
+        assert (brief.old + brief.fresh - 1.0).abs() < 0.01
+    }
+}
+
+test "clips hold whole water loops near the normal speed" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(32, 18, Settings {})?
+        for duration in [0.5f32, 15.0, 40.0, 3600.0] {
+            flow_clip(mut e, 0.0, duration)
+            assert e.tide == 0.0
+            let loops = duration / e.period
+            assert (loops - loops.round()).abs() < 0.001
+            if duration > 12.0 { assert e.period > 10.0 && e.period < 24.0 }
+        }
+        e.tide = 0.0
+        e.period = WATER_PERIOD
+        for _i in 0..5u64 { flow(mut e, 0.25 * WATER_PERIOD) }
+        assert (e.tide - 0.25).abs() < 0.0001
+    }
+}
+
+test "moving water changes the lake alone and matches in serial and parallel" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(171, 97, Settings {})?
+        render(mut e)
+        let still = e.frame.pixels.clone()
+        e.tide = 0.37
+        render(mut e)
+        let moved = e.frame.pixels.clone()
+        assert moved != still
+        e.settings.serial = true
+        render(mut e)
+        assert e.frame.pixels == moved
+        e.scene.water = false
+        render(mut e)
+        let dry = e.frame.pixels.clone()
+        e.tide = 0.0
+        render(mut e)
+        assert e.frame.pixels == dry
+    }
+}

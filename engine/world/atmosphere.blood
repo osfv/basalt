@@ -101,6 +101,7 @@ priv struct View {
     priv inv_height: f32
     priv exposure: f32
     priv mode: Mode
+    priv current: Current
 }
 
 @inline

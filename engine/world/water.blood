@@ -64,8 +64,8 @@ priv fn waves(p: Vec3, v: View, width: f32, maps: Patterns) -> (Vec3, f32, f32) 
     let uv = v2(p.x * v.inv_size, p.z * v.inv_size)
     // A pixel spans a long strip of water at grazing angles. Fade the
     // short waves first so a distant shoreline cannot shimmer through sky.
-    let wave = field(maps.wind, uv.x * 8.2 + uv.y, uv.y * 18.4) * (1.0 - 0.92 * ramp(0.001, 0.011, width))
-    let swell = field(maps.wind, uv.x * 2.3 - uv.y, uv.y * 5.7 + 0.53 * uv.x) * (1.0 - 0.86 * ramp(0.002, 0.02, width))
+    let wave = moving_waves(maps, uv.x, uv.y, v.current) * (1.0 - 0.92 * ramp(0.001, 0.011, width))
+    let swell = moving_swell(maps, uv.x, uv.y, v.current) * (1.0 - 0.86 * ramp(0.002, 0.02, width))
     let slope = v3(wave * 0.024, 1.0, swell * 0.020 + wave * 0.029)
     (slope.scale(1.0 / slope.length()), wave, swell)
 }

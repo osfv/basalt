@@ -8,6 +8,9 @@ pub struct Engine {
     pub mode: Mode
     pub focus: Vec3
     pub extent: f32
+    /// Position in the water loop, from 0 to 1, and its length in seconds.
+    pub tide: f32
+    pub period: f32
     pub frame: Frame
     pub stats: Stats
     pub grid_width: u64
@@ -52,6 +55,7 @@ pub fn engine(move scene: Scene, settings: Settings, width: u64, height: u64) ->
     let batches = Vec.filled<Raster>(count, staging(width * n, height * n))
     Engine {
         clearance, mirror, batches, scene, camera, home: camera, mode: settings.mode, focus, extent
+        tide: 0.0, period: WATER_PERIOD
         frame: blank_frame(width, height), stats: Stats {}, grid_width, grid_height
         settings, buffer: Raster.new(width * n, height * n)
         maps: patterns(settings.seed), curve: transfer_table()
@@ -84,6 +88,7 @@ priv fn view_for(e: Engine) -> View {
         pixel_scale: step / e.extent
         floor_y: b.lo.y, inv_height: 1.0 / (b.hi.y - b.lo.y).max(0.001)
         exposure: e.settings.exposure, mode: e.mode
+        current: current(e.tide, e.period)
     }
 }
 

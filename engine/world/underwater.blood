@@ -43,7 +43,7 @@ priv fn underside(scene: Scene, mirror: Reflection, v: View, dir: Vec3, distance
     let p = v.eye.add(dir.scale(distance))
     let width = distance * v.pixel_scale / dir.y
     let (n, wave, swell) = waves(p, v, width, maps)
-    let small = field(maps.wind, p.x * 0.0042, p.z * 0.009)
+    let small = moving_detail(maps, p.x, p.z, 0.0042, 0.009, 1.6, v.current)
     let strength = 1.0 - ramp(0.0002, 0.003, width)
     n = v3(n.x * 1.7 + 0.012 * small * strength, 1.0, n.z * 1.7).normalize()
     let cosine = saturate(n.dot(dir))
@@ -102,7 +102,7 @@ priv fn lit_bed(v: View, dir: Vec3, color: Vec3, hit: f32, maps: Patterns, veil:
     // Project the refracted sunlight onto the bed, breaking up crests
     // with relief so a face parallel to the sun never becomes a stripe.
     let entry = p.add(source.scale(column / source.y))
-    let ripple = field(maps.wind, entry.x * 0.00073, entry.z * 0.00083) + 0.30 * coarse
+    let ripple = moving_detail(maps, entry.x, entry.z, 0.00073, 0.00083, 3.0, v.current) + 0.30 * coarse
     let caustic = (1.0 - ramp(0.0, 0.105, ripple.abs())) * (1.0 - ramp(0.0, 105.0, column))
     let light = color.mul(v3(0.62, 1.63, 1.89)).add(v.light.ambient.mul(v3(0.048, 0.083, 0.070)))
         .scale((0.96 + 0.62 * coarse + 0.78 * fine + 0.72 * caustic).max(0.22))

@@ -1,0 +1,71 @@
+namespace basalt
+
+/// Default length of one water loop in seconds.
+pub const WATER_PERIOD: f32 = 16.0
+
+// Two copies of the ripples drift with the wind, one full loop apart. The
+// second fades in over the first and reaches the first one's starting point
+// as the loop ends, so neither position nor speed jumps.
+@derive(Copy)
+priv struct Current {
+    priv near: f32 = 0.0
+    priv far: f32 = 0.0
+    priv old: f32 = 1.0
+    priv fresh: f32 = 0.0
+}
+
+// Independent ripples average out when mixed. Restore their contrast, except
+// in very short loops where both copies nearly coincide.
+priv fn current(phase: f32, period: f32) -> Current {
+    let t = phase - phase.floor()
+    if t == 0.0 { return Current {} }
+    let spread = 1.0 / ((1.0 - t) * (1.0 - t) + t * t).sqrt()
+    let gain = mix(1.0, spread, saturate(period * 0.125))
+    Current { near: t * period, far: (t - 1.0) * period, old: (1.0 - t) * gain, fresh: t * gain }
+}
+
+/// Advance the ripples by a number of seconds. Phase zero is the still view.
+pub fn flow(mut e: Engine, seconds: f32) {
+    let phase = e.tide + seconds / e.period
+    e.tide = phase - phase.floor()
+}
+
+/// Place the water within a clip of the given length. Whole loops fit in the
+/// clip at close to the normal speed, so its last frame leads into the first.
+pub fn flow_clip(mut e: Engine, t: f32, duration: f32)
+    requires duration > 0.0
+{
+    let loops = (duration / WATER_PERIOD).round().max(1.0)
+    e.period = duration / loops
+    let phase = t * loops
+    e.tide = phase - phase.floor()
+}
+
+// Drift rates are fractions of the scene size per second.
+@inline(always)
+priv fn wind_waves(maps: Patterns, x: f32, y: f32) -> f32 { field(maps.wind, x * 8.2 + y, y * 18.4) }
+
+@inline(always)
+priv fn wind_swell(maps: Patterns, x: f32, y: f32) -> f32 { field(maps.wind, x * 2.3 - y, y * 5.7 + 0.53 * x) }
+
+@inline(always)
+priv fn moving_waves(maps: Patterns, x: f32, y: f32, c: Current) -> f32 {
+    let still = wind_waves(maps, x - 0.00018 * c.near, y - 0.00042 * c.near)
+    if c.fresh == 0.0 { return still }
+    c.old * still + c.fresh * wind_waves(maps, x - 0.00018 * c.far, y - 0.00042 * c.far)
+}
+
+@inline(always)
+priv fn moving_swell(maps: Patterns, x: f32, y: f32, c: Current) -> f32 {
+    let still = wind_swell(maps, x + 0.00031 * c.near, y - 0.00074 * c.near)
+    if c.fresh == 0.0 { return still }
+    c.old * still + c.fresh * wind_swell(maps, x + 0.00031 * c.far, y - 0.00074 * c.far)
+}
+
+// Underwater detail is sized in metres. Drift is in metres per second.
+@inline(always)
+priv fn moving_detail(maps: Patterns, x: f32, z: f32, sx: f32, sz: f32, speed: f32, c: Current) -> f32 {
+    let still = field(maps.wind, (x - 0.4 * speed * c.near) * sx, (z - speed * c.near) * sz)
+    if c.fresh == 0.0 { return still }
+    c.old * still + c.fresh * field(maps.wind, (x - 0.4 * speed * c.far) * sx, (z - speed * c.far) * sz)
+}
