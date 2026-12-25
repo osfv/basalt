@@ -271,8 +271,64 @@ priv fn load3(x: [f32; 8], y: [f32; 8], z: [f32; 8]) -> Wide3 {
     Wide3 { x: std.simd.f32x8.from_array(x), y: std.simd.f32x8.from_array(y), z: std.simd.f32x8.from_array(z) }
 }
 
-// Mirror texels, and rays that miss the mirror image, are looked up one lane
-// at a time. The sky and haze around them are shaded together.
+priv struct WideTexel {
+    priv depth: simd<f32, 8>
+    priv color: Wide3
+    priv alpha: simd<f32, 8>
+}
+
+@inline(always)
+priv fn flags(mask: u32) -> [bool; 8] {
+    [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0, mask & 16 != 0, mask & 32 != 0, mask & 64 != 0, mask & 128 != 0]
+}
+
+@inline(always)
+priv fn texels(s: [Sample], at: [i32; 8]) -> WideTexel {
+    let a = s[at[0].to_u64()]
+    let b = s[at[1].to_u64()]
+    let c = s[at[2].to_u64()]
+    let d = s[at[3].to_u64()]
+    let e = s[at[4].to_u64()]
+    let f = s[at[5].to_u64()]
+    let g = s[at[6].to_u64()]
+    let h = s[at[7].to_u64()]
+    let depth = std.simd.f32x8.from_array([a.depth, b.depth, c.depth, d.depth, e.depth, f.depth, g.depth, h.depth])
+    WideTexel {
+        color: load3(
+            [a.color.x, b.color.x, c.color.x, d.color.x, e.color.x, f.color.x, g.color.x, h.color.x],
+            [a.color.y, b.color.y, c.color.y, d.color.y, e.color.y, f.color.y, g.color.y, h.color.y],
+            [a.color.z, b.color.z, c.color.z, d.color.z, e.color.z, f.color.z, g.color.z, h.color.z],
+        )
+        alpha: pick(depth > wide(0.0), wide(1.0), wide(0.0)), depth
+    }
+}
+
+@inline(always)
+priv fn blend_texels(a: WideTexel, b: WideTexel, t: simd<f32, 8>) -> WideTexel {
+    WideTexel { depth: wide_mix(a.depth, b.depth, t), color: a.color.lerp(b.color, t), alpha: wide_mix(a.alpha, b.alpha, t) }
+}
+
+@overflow(wrap)
+priv fn wide_mirror(mirror: Reflection, u: simd<f32, 8>, z: simd<f32, 8>) -> WideTexel {
+    let width = mirror.buffer.width.to_i32()
+    let height = mirror.buffer.height.to_i32()
+    let x = std.simd.f32x8.clamp(u * wide(width.to_f32()) - wide(0.5), 0.0, (width - 1).to_f32())
+    let y = std.simd.f32x8.clamp(z * wide(height.to_f32()) - wide(0.5), 0.0, (height - 1).to_f32())
+    let one = std.simd.i32x8.splat(1)
+    let left = std.simd.f32x8.to_i32(x)
+    let row = std.simd.f32x8.to_i32(y)
+    let right = std.simd.i32x8.min(left + one, std.simd.i32x8.splat(width - 1))
+    let a = row * std.simd.i32x8.splat(width)
+    let b = std.simd.i32x8.min(row + one, std.simd.i32x8.splat(height - 1)) * std.simd.i32x8.splat(width)
+    let dx = x - std.simd.i32x8.to_f32(left)
+    let s: [Sample] = mirror.buffer.samples
+    let top = blend_texels(texels(s, std.simd.i32x8.to_array(a + left)), texels(s, std.simd.i32x8.to_array(a + right)), dx)
+    let bottom = blend_texels(texels(s, std.simd.i32x8.to_array(b + left)), texels(s, std.simd.i32x8.to_array(b + right)), dx)
+    blend_texels(top, bottom, y - std.simd.i32x8.to_f32(row))
+}
+
+// Rays that miss the mirror image march over the ground one at a time.
+// The sky and haze around the others are shaded together.
 priv fn wide_reflection(mirror: Reflection, scene: Scene, v: View, p: Wide3, ray: Wide3, reflected: Wide3, maps: Patterns) -> Wide3 {
     let m = mirror.matrix
     let w = wide3(m.d.xyz()).dot(ray)
@@ -283,27 +339,13 @@ priv fn wide_reflection(mirror: Reflection, scene: Scene, v: View, p: Wide3, ray
     let outside = if mirror.active {
         std.simd.boolx8.bitmask((w <= zero) | (u < zero) | (u > one) | (z < zero) | (z > one))
     } else { 255u32 }
-    let us = lanes(u)
-    let zs = lanes(z)
-    let depths = [1.0f32; 8]
-    let alphas = [0.0f32; 8]
-    let r = [0.0f32; 8]
-    let g = r
-    let b = r
-    for i in 0..LANES {
-        if outside >> i.to_u32() & 1 != 0 { continue }
-        let (sample, alpha) = mirror_sample(mirror, us[i], zs[i] - 1.0 / mirror.buffer.height.to_f32())
-        alphas[i] = alpha
-        depths[i] = sample.depth
-        r[i] = sample.color.x
-        g[i] = sample.color.y
-        b[i] = sample.color.z
-    }
-    let alpha = std.simd.f32x8.from_array(alphas)
-    let length = alpha / (std.simd.f32x8.from_array(depths) * w)
+    // Lanes outside the image read an edge texel here and are replaced below.
+    let texel = wide_mirror(mirror, u, z - wide(1.0 / mirror.buffer.height.to_f32()))
+    let alpha = pick(std.simd.boolx8.from_array(flags(outside)), zero, texel.alpha)
+    let length = alpha / (texel.depth * w)
     let away = Wide3 { x: p.x - wide(v.eye.x), y: p.y - wide(v.eye.y), z: p.z - wide(v.eye.z) }
     let d = std.simd.f32x8.max(length - std.simd.f32x8.sqrt(away.dot(away)), zero)
-    let land = wide_scatter(v, load3(r, g, b).scale(one / alpha), ray, d, wide(scene.sea) + d * ray.y).scale(wide(0.88))
+    let land = wide_scatter(v, texel.color.scale(one / alpha), ray, d, wide(scene.sea) + d * ray.y).scale(wide(0.88))
     let full = alpha >= wide(0.9999)
     if std.simd.boolx8.all(full) { return land }
     let glint = wide_glint(v.light, reflected, maps)
@@ -331,26 +373,55 @@ priv fn wide_reflection(mirror: Reflection, scene: Scene, v: View, p: Wide3, ray
     load3(cr, cg, cb)
 }
 
+// Depth of the bed below eight surface points, repeating column_depth for
+// points over the grid. Points beyond its edge take the scalar path.
+@overflow(wrap)
+priv fn wide_column(scene: Scene, p: Wide3, ray_depth: simd<f32, 8>) -> simd<f32, 8> {
+    let w = scene.grid.width - 2 * scene.grid.border
+    let h = scene.grid.height - 2 * scene.grid.border
+    let b = scene.bounds
+    let inside = (p.x >= wide(b.lo.x)) & (p.x <= wide(b.hi.x)) & (p.z >= wide(b.lo.z)) & (p.z <= wide(b.hi.z))
+    if !std.simd.boolx8.all(inside) || scene.relief.len() != w * h {
+        let px = lanes(p.x)
+        let pz = lanes(p.z)
+        let depths = lanes(ray_depth)
+        for i in 0..LANES { depths[i] = column_depth(scene, v3(px[i], scene.sea, pz[i]), depths[i]) }
+        return std.simd.f32x8.from_array(depths)
+    }
+    let u = wide((w - 1).to_f32()) * wide_saturate((p.x - wide(b.lo.x)) / wide(b.hi.x - b.lo.x))
+    let v = wide((h - 1).to_f32()) * wide_saturate((p.z - wide(b.lo.z)) / wide(b.hi.z - b.lo.z))
+    let i = std.simd.i32x8.min(std.simd.f32x8.to_i32(u), std.simd.i32x8.splat((w - 2).to_i32()))
+    let j = std.simd.i32x8.min(std.simd.f32x8.to_i32(v), std.simd.i32x8.splat((h - 2).to_i32()))
+    let one = std.simd.i32x8.splat(1)
+    let row = std.simd.i32x8.splat(w.to_i32())
+    let at = j * row + i
+    let dx = u - std.simd.i32x8.to_f32(i)
+    let nw = gather(scene.relief, std.simd.i32x8.to_array(at))
+    let ne = gather(scene.relief, std.simd.i32x8.to_array(at + one))
+    let sw = gather(scene.relief, std.simd.i32x8.to_array(at + row))
+    let se = gather(scene.relief, std.simd.i32x8.to_array(at + row + one))
+    let ground = wide_mix(wide_mix(nw, ne, dx), wide_mix(sw, se, dx), v - std.simd.i32x8.to_f32(j))
+    std.simd.f32x8.max(wide(scene.sea) - ground, wide(0.0))
+}
+
 priv fn wide_lake(scene: Scene, image: Reflection, v: View, dir: Wide3, p: Wide3, ray_depth: simd<f32, 8>, maps: Patterns) -> Wide3 {
     let zero = wide(0.0)
     let one = wide(1.0)
     let px = lanes(p.x)
     let pz = lanes(p.z)
-    let below = lanes(ray_depth)
+    let depth = wide_column(scene, p, ray_depth) * wide(v.inv_size)
+    let below = lanes(depth)
     let r = [0.0f32; 8]
     let g = r
     let b = r
     for i in 0..LANES {
-        let at = v3(px[i], v.sea, pz[i])
-        below[i] = column_depth(scene, at, below[i]) * v.inv_size
         if below[i] < 0.0052 {
-            let bed = bed_color(scene, at)
+            let bed = bed_color(scene, v3(px[i], v.sea, pz[i]))
             r[i] = bed.x
             g[i] = bed.y
             b[i] = bed.z
         }
     }
-    let depth = std.simd.f32x8.from_array(below)
     let bed = load3(r, g, b)
     let steep = dir.y * dir.y
     let width = wide((v.eye.y - v.sea) * v.pixel_scale) / std.simd.f32x8.max(steep, wide(0.0000001))

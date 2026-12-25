@@ -34,6 +34,9 @@ pub struct Scene {
     priv wet: Vec<f32>
     // Whether each grid cell touches that water. Most of the land does not.
     priv damp: Vec<u8>
+    // Heights of the central grid without the rest of each vertex. Lookups
+    // under water and along reflected rays touch far fewer cache lines.
+    priv relief: Vec<f32>
 }
 
 /// Whether any water moves in the scene, at sea level or above.
@@ -201,7 +204,7 @@ pub fn height_scene(h: Heightfield, options: Settings, generated: Option<terrain
         texture
         water: options.water && low < h.sea
         home: Camera { position: Vec3 {} }, focus: bounds.center(), extent
-        clusters: Clusters.empty(), wet, damp
+        clusters: Clusters.empty(), wet, damp, relief: h.heights.clone()
     }
     if generated.is_some() { compose(mut scene, options.preset, relief) }
     else { frame_import(mut scene)? }
@@ -231,7 +234,7 @@ pub fn mesh_scene(move mesh: Mesh, options: Settings) -> Scene fails { Error } {
     let clusters = cluster_mesh(mesh, bounds)
     let scene = Scene {
         clusters, mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
-        texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent, wet: [], damp: []
+        texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent, wet: [], damp: [], relief: []
     }
     frame_import(mut scene)?
     scene
