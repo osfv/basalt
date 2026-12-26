@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Render about 1.5 to 1.65 times as many frames per second as 1.2.0 with the
+  same picture. The reflection and the main view draw at the same time, terrain
+  is transformed eight vertices at a time, and shorelines, rivers and
+  supersampled exports use the vector shader.
+- Start about 40% faster. Weathering, river routing and noise take less time and
+  give the same terrain for the same seed.
+- Encode exported frame sequences in parallel. This uses about 100 MB more
+  memory below 4K.
+- Fix bright and dark patches on small meshes placed far from the origin, such
+  as those in survey coordinates.
+
 ## 1.2.0
 
 - Add connected rivers and lakes to generated terrain. Runoff now crosses every
