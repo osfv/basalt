@@ -150,7 +150,7 @@ test "OBJ vertex colours become linear and a rational weight is ignored" {
 }
 
 // A bumpy sheet of 0.25 m cells, 4 m wide, centred on the given point.
-priv fn sheet(x: f64, y: f64, z: f64) -> str {
+priv fn sheet(x: f64, y: f64, z: f64) -> str fails { basalt.Error } {
     let text = std.bytes.Bytes.new()
     for j in 0..17u64 {
         for i in 0..17u64 {
@@ -164,13 +164,13 @@ priv fn sheet(x: f64, y: f64, z: f64) -> str {
             text.push_str("f $a ${a + 17} ${a + 18} ${a + 1}\n")
         }
     }
-    std.bytes.Bytes.into_str(move text) catch { _ => "" }
+    std.bytes.Bytes.into_str(move text) catch { _ => fail invalid("sheet is not UTF-8") }
 }
 
 test "a distant OBJ draws exactly like the same mesh at the origin" {
     provide { std.tasks.PoolTasks } {
-        let near = obj_mesh(sheet(0.0, 0.0, 0.0))?
-        let far = obj_mesh(sheet(5_000_000.0, 1250.0, -4_000_000.0))?
+        let near = obj_mesh(sheet(0.0, 0.0, 0.0)?)?
+        let far = obj_mesh(sheet(5_000_000.0, 1250.0, -4_000_000.0)?)?
         assert near.origin == basalt.WorldPoint {}
         assert far.origin == basalt.WorldPoint { x: 5_000_000.0, y: 1250.0, z: -4_000_000.0 }
         assert near.indices.len() == far.indices.len()

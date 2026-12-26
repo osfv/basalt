@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Render about 1.5 to 1.65 times as many frames per second as 1.2.0 with the
-  same picture. The reflection and the main view draw at the same time, terrain
+- Render about 1.5 times as many frames per second as 1.2.0 with the same
+  picture. The reflection and the main view draw at the same time, terrain
   is transformed eight vertices at a time, and shorelines, rivers and
   supersampled exports use the vector shader.
 - Start about 40% faster. Weathering, river routing and noise take less time and
