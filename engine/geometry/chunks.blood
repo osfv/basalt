@@ -31,6 +31,14 @@ pub struct Grid {
 
 pub fn Grid.empty() -> Grid { Grid { width: 0, height: 0, columns: 0, size: 0.0, chunks: [] } }
 
+// A second view needs its own levels of detail but never hides chunks.
+priv fn view_levels(g: Grid) -> Grid {
+    Grid {
+        width: g.width, height: g.height, border: g.border, columns: g.columns
+        size: g.size, chunks: g.chunks.clone(), detail: g.detail
+    }
+}
+
 pub fn Grid.new(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid
     requires width >= 2 && height >= 2 && width * height == vertices.len() && cell > 0.0
 {

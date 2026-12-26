@@ -20,6 +20,8 @@ pub struct Engine {
     priv batches: Vec<Raster>
     priv clearance: [f32; 32]
     priv mirror: Reflection
+    // The main view and the mirror, filled only while they draw.
+    priv passes: Vec<Pass>
     priv maps: Patterns
     priv curve: Vec<u8>
     // The view held in the sample and mirror buffers, if any.
@@ -54,9 +56,10 @@ pub fn engine(move scene: Scene, settings: Settings, width: u64, height: u64) ->
     }
     let clearance = flight_clearance(scene, camera)
     let mirror = reflection_target(width, height, settings.quality, scene.water, count)
+    if scene.water { mirror.grid = view_levels(scene.grid) }
     let batches = Vec.filled<Raster>(count, staging(width * n, height * n))
     Engine {
-        clearance, mirror, batches, scene, camera, home: camera, mode: settings.mode, focus, extent
+        clearance, mirror, batches, passes: Vec.filled<Pass>(2, empty_pass()), scene, camera, home: camera, mode: settings.mode, focus, extent
         tide: 0.0, period: WATER_PERIOD
         frame: blank_frame(width, height), stats: Stats {}, grid_width, grid_height
         settings, buffer: Raster.new(width * n, height * n)
@@ -71,7 +74,9 @@ pub fn resize(mut e: Engine, width: u64, height: u64)
     let n = e.settings.samples
     e.drawn = .None
     e.frame = blank_frame(width, height)
+    let grid = std.mem.replace(mut e.mirror.grid, Grid.empty())
     e.mirror = reflection_target(width, height, e.settings.quality, e.scene.water, e.batches.len())
+    e.mirror.grid = move grid
     e.buffer = Raster.new(width * n, height * n)
     e.batches = Vec.filled<Raster>(e.batches.len(), staging(width * n, height * n))
 }
@@ -204,6 +209,79 @@ priv fn draw_scene(mut buffer: Raster, texture: Texture, wire: bool, serial: boo
     else { draw_tiles(mut buffer, texture, wire, batches) }
 }
 
+priv struct PassView {
+    priv matrix: Mat4
+    priv camera: Camera
+    priv mode: Mode
+    priv edge_pixels: f32
+    priv mirror: bool = false
+    priv terrain: bool
+    priv open: bool
+    priv submerged: bool
+    priv serial: bool
+    priv bounds: Aabb
+    // Rows of the main image and the water level, for the mirror.
+    priv height: u64
+    priv sea: f32
+}
+
+// One view on its way through geometry and raster. It owns everything it
+// writes, so two of them can run at once.
+priv struct Pass {
+    priv buffer: Raster
+    priv batches: Vec<Raster>
+    priv grid: Grid
+    priv setup: u64 = 0
+    priv raster: u64 = 0
+}
+
+priv fn empty_pass() -> Pass { Pass { buffer: staging(1, 1), batches: [], grid: Grid.empty() } }
+
+priv fn swap_storage(mut p: Pass, mut buffer: Raster, mut batches: Vec<Raster>, mut grid: Grid) {
+    std.mem.swap(mut p.buffer, mut buffer)
+    std.mem.swap(mut p.batches, mut batches)
+    std.mem.swap(mut p.grid, mut grid)
+}
+
+priv fn draw_pass(mut p: Pass, v: PassView, mesh: Mesh, parts: Clusters, texture: Texture) needs { std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    if v.serial { p.buffer.begin() } else { reset_geometry(mut p.buffer) }
+    if v.mirror {
+        choose_lod(mut p.grid, v.height, v.camera, v.edge_pixels)
+        // Both views must clip the same surface, or the reflected shoreline
+        // would move. Only land clear of the water may match the smaller
+        // image. Seen from below the surface, the whole image shows the bed.
+        if v.camera.position.y > v.sea { coarsen_above(mut p.grid, p.buffer.height, v.camera, v.edge_pixels, v.sea) }
+        prepare_terrain(mut p.buffer, mut p.batches, p.grid, mesh.vertices, v.matrix, .Shaded, v.serial)
+    } else if v.terrain {
+        choose_lod(mut p.grid, v.height, v.camera, v.edge_pixels)
+        if v.open { hide_chunks(mut p.grid, v.camera.position, v.matrix) }
+        p.buffer.cull_backfaces = !v.submerged
+        for batch in mut p.batches { batch.cull_backfaces = !v.submerged }
+        prepare_terrain(mut p.buffer, mut p.batches, p.grid, mesh.vertices, v.matrix, v.mode, v.serial)
+    } else if Frustum.from_matrix(v.matrix).intersects(v.bounds) {
+        if v.serial || p.batches.is_empty() {
+            submit_clusters(mut p.buffer, mesh.vertices, parts, v.matrix, v.mode, 0, parts.groups.len())
+        } else {
+            p.buffer.stats = setup_clusters(mut p.batches, mesh.vertices, parts, v.matrix, v.mode)
+        }
+    } else {
+        // The tile pass reads every batch, including faces from the last view.
+        for batch in mut p.batches {
+            reset_geometry(mut batch)
+            bin_faces(mut batch)
+        }
+        p.buffer.stats.culled = mesh.indices.len() / 3
+    }
+    let geometry = std.perf.now_ns()
+    if v.mode == .Shaded { draw_scene(mut p.buffer, texture, false, v.serial, p.batches) }
+    else { draw_scene(mut p.buffer, Texture.empty(), v.mode == .Wireframe, v.serial, p.batches) }
+    p.setup = geometry - start
+    p.raster = std.perf.now_ns() - geometry
+}
+
+/// Time spent in each stage. With several workers the reflection shares them
+/// with geometry and raster, so those three overlap.
 @derive(Copy)
 pub struct Timings {
     pub reflection: u64
@@ -227,48 +305,46 @@ pub fn render_frame(mut e: Engine) -> Timings needs { std.tasks.Tasks } {
     let z = near / (far - near)
     projection.c = Vec4 { z, w: z * far }
     let target: f32 = match e.settings.quality { .Low => 19.0, .Medium => 13.0, .High => 7.5, .Ultra => 2.0 }
-    if e.grid_width > 0 { choose_lod(mut e.scene.grid, e.buffer.height, c, target) }
-    let selected = std.perf.now_ns()
-    reflect_scene(mut e, projection, target)
-    let reflected = std.perf.now_ns()
-    let matrix = projection.mul(c.view_matrix())
-    if e.grid_width > 0 && e.scene.is_open(c.position) { hide_chunks(mut e.scene.grid, c.position, matrix) }
-    if e.settings.serial { e.buffer.begin() } else { reset_geometry(mut e.buffer) }
-    if e.grid_width > 0 {
+    aim_mirror(mut e, projection)
+    let view = PassView {
+        matrix: projection.mul(c.view_matrix()), camera: c, mode: e.mode, edge_pixels: target
+        terrain: e.grid_width > 0, open: e.grid_width > 0 && e.scene.is_open(c.position)
         // Free flight can cross the bed. The reverse side must still
         // occlude distant shores and the underside of the water surface.
-        let submerged = e.scene.water && c.position.y <= e.scene.sea && e.mode == .Shaded
-        e.buffer.cull_backfaces = !submerged
-        for batch in mut e.batches { batch.cull_backfaces = !submerged }
-        prepare_terrain(mut e.buffer, mut e.batches, e.scene.grid, e.scene.mesh.vertices,
-            matrix, e.mode, e.settings.serial)
-    } else if Frustum.from_matrix(matrix).intersects(e.scene.bounds) {
-        let vertices = e.scene.mesh.vertices
-        let parts = e.scene.clusters
-        if e.settings.serial || e.batches.is_empty() {
-            submit_clusters(mut e.buffer, vertices, parts, matrix, e.mode, 0, parts.groups.len())
-        } else {
-            e.buffer.stats = setup_clusters(mut e.batches, vertices, parts, matrix, e.mode)
-        }
-    } else {
-        // The tile pass reads every batch, including faces from the last view.
-        for batch in mut e.batches {
-            reset_geometry(mut batch)
-            bin_faces(mut batch)
-        }
-        e.buffer.stats.culled = e.scene.mesh.indices.len() / 3
+        submerged: e.scene.water && c.position.y <= e.scene.sea && e.mode == .Shaded
+        serial: e.settings.serial, bounds: e.scene.bounds, height: e.buffer.height, sea: e.scene.sea
     }
-    let geometry = std.perf.now_ns()
-    if e.mode == .Shaded { draw_scene(mut e.buffer, e.scene.texture, false, e.settings.serial, e.batches) }
-    else { draw_scene(mut e.buffer, Texture.empty(), e.mode == .Wireframe, e.settings.serial, e.batches) }
+    let mirrored = PassView { matrix: e.mirror.matrix, mirror: true, ..view }
+    let count = if e.mirror.active { 2u64 } else { 1u64 }
+    swap_storage(mut e.passes[0], mut e.buffer, mut e.batches, mut e.scene.grid)
+    if count == 2 { swap_storage(mut e.passes[1], mut e.mirror.buffer, mut e.mirror.batches, mut e.mirror.grid) }
+    let ready = std.perf.now_ns()
+    let mesh = e.scene.mesh
+    let parts = e.scene.clusters
+    let texture = e.scene.texture
+    if view.serial {
+        draw_pass(mut e.passes[0], view, mesh, parts, texture)
+        if count == 2 { draw_pass(mut e.passes[1], mirrored, mesh, parts, texture) }
+    } else {
+        // Workers that run out of tiles in one view help with the other.
+        let passes = e.passes.slice_mut(0, count)
+        std.tasks.par_for_chunks_mut(mut passes, 1) { i, mut pass =>
+            if i == 0 { draw_pass(mut pass[0], view, mesh, parts, texture) }
+            else { draw_pass(mut pass[0], mirrored, mesh, parts, texture) }
+        }
+    }
+    swap_storage(mut e.passes[0], mut e.buffer, mut e.batches, mut e.scene.grid)
+    if count == 2 { swap_storage(mut e.passes[1], mut e.mirror.buffer, mut e.mirror.batches, mut e.mirror.grid) }
+    let main = (e.passes[0].setup, e.passes[0].raster)
+    let reflection = if count == 2 { e.passes[1].setup + e.passes[1].raster } else { 0u64 }
     let drawn = std.perf.now_ns()
     e.stats = e.buffer.stats
     e.drawn = .Some((c, e.mode))
     let v = view_for(e)
     resolve(mut e.frame, e.scene, v, e.buffer.samples, e.mirror, e.maps, e.curve, e.settings)
     Timings {
-        reflection: reflected - selected, setup: (selected - start) + (geometry - reflected)
-        raster: drawn - geometry, resolve: std.perf.now_ns() - drawn
+        reflection, setup: (ready - start) + main.0
+        raster: main.1, resolve: std.perf.now_ns() - drawn
     }
 }
 

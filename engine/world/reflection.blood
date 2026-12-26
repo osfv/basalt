@@ -5,6 +5,8 @@ namespace basalt
 priv struct Reflection {
     priv buffer: Raster
     priv batches: Vec<Raster>
+    // Levels of detail for this view, so that both views can prepare at once.
+    priv grid: Grid
     priv matrix: Mat4
     priv active: bool = false
 }
@@ -14,7 +16,7 @@ priv fn reflection_target(width: u64, height: u64, quality: Quality, water: bool
     let w = if water { (width + divisor - 1) / divisor } else { 1u64 }
     let h = if water { (height + divisor - 1) / divisor } else { 1u64 }
     let batches = Vec.filled<Raster>(if water { count } else { 0u64 }, staging(w, h))
-    Reflection { buffer: Raster.new(w, h), batches, matrix: Mat4.identity() }
+    Reflection { buffer: Raster.new(w, h), batches, grid: Grid.empty(), matrix: Mat4.identity() }
 }
 
 priv fn prepare_terrain(mut r: Raster, mut batches: Vec<Raster>, grid: Grid, vertices: [Vertex],
@@ -27,7 +29,8 @@ priv fn prepare_terrain(mut r: Raster, mut batches: Vec<Raster>, grid: Grid, ver
     }
 }
 
-priv fn reflect_scene(mut e: Engine, projection: Mat4, edge_pixels: f32) needs { std.tasks.Tasks } {
+// Place the mirrored camera, or mark the reflection unused for this frame.
+priv fn aim_mirror(mut e: Engine, projection: Mat4) {
     let camera = e.camera
     let sea = e.scene.sea
     let side: f32 = if camera.position.y > sea { 1.0 } else { -1.0 }
@@ -46,17 +49,6 @@ priv fn reflect_scene(mut e: Engine, projection: Mat4, edge_pixels: f32) needs {
     let scale = side * 0.5 * (camera.fov * (std.f32.PI / 360.0)).cos()
     matrix.c = Vec4 { y: scale, w: -sea * scale }
     e.mirror.matrix = matrix
-    let serial = e.settings.serial
-    if serial { e.mirror.buffer.begin() } else { reset_geometry(mut e.mirror.buffer) }
-    // Both views must clip the same surface, or the reflected shoreline would
-    // move. Only land clear of the water may match the smaller image. Seen
-    // from below the surface, the whole image shows the bed.
-    let above = side > 0.0
-    if above { coarsen_above(mut e.scene.grid, e.mirror.buffer.height, e.camera, edge_pixels, sea) }
-    prepare_terrain(mut e.mirror.buffer, mut e.mirror.batches, e.scene.grid, e.scene.mesh.vertices,
-        matrix, .Shaded, serial)
-    if above { choose_lod(mut e.scene.grid, e.buffer.height, e.camera, edge_pixels) }
-    draw_scene(mut e.mirror.buffer, e.scene.texture, false, serial, e.mirror.batches)
 }
 
 @inline
