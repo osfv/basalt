@@ -103,14 +103,24 @@ priv fn landform(c: Config, x: f32, z: f32) -> f32 {
         .Highlands => 2943,
         .Badlands => 3299,
     }
-    let u = x + 0.056 * fractal(c, seed, 3.5 * x + 1.6, 3.5 * z, 3, false)
-    let v = z + 0.056 * fractal(c, seed ^ 101, 3.5 * x, 3.5 * z + 4.7, 3, false)
+    let warp = Batch {}
+    add_octaves(mut warp, c, seed, 3.5 * x + 1.6, 3.5 * z, 0, 3)
+    add_octaves(mut warp, c, seed ^ 101, 3.5 * x, 3.5 * z + 4.7, 3, 3)
+    let shift = sample8(warp)
+    let u = x + 0.056 * fractal(c, shift, 0, 3, false)
+    let v = z + 0.056 * fractal(c, shift, 3, 3, false)
+    let soft = Batch {}
+    add_octaves(mut soft, c, seed ^ 223, 2.9 * u, 2.9 * v, 0, 4)
+    add_octaves(mut soft, c, seed ^ 409, 21.0 * x, 21.0 * z, 4, 4)
+    let hills = sample8(soft)
+    let sharp = Batch {}
+    add_octaves(mut sharp, c, seed ^ 317, 4.7 * u, 4.7 * v, 0, 6)
     let p = Relief {
         x: u
         z: v
-        uplift: fractal(c, seed ^ 223, 2.9 * u, 2.9 * v, 4, false)
-        ridges: fractal(c, seed ^ 317, 4.7 * u, 4.7 * v, 6, true) - 0.4
-        detail: fractal(c, seed ^ 409, 21.0 * x, 21.0 * z, 4, false)
+        uplift: fractal(c, hills, 0, 4, false)
+        ridges: fractal(c, sample8(sharp), 0, 6, true) - 0.4
+        detail: fractal(c, hills, 4, 4, false)
     }
     match c.preset {
         .Alpine => outcrop(seed, p, alpine(p), 0.025) - 0.042,

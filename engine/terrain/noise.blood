@@ -10,6 +10,13 @@ priv const COSINE: [f32; 16] = [
     0.0, 0.3826834, 0.7071068, 0.9238795,
 ]
 
+priv const SINE: [f32; 16] = [
+    0.0, 0.3826834, 0.7071068, 0.9238795,
+    1.0, 0.9238795, 0.7071068, 0.3826834,
+    0.0, -0.3826834, -0.7071068, -0.9238795,
+    -1.0, -0.9238795, -0.7071068, -0.3826834,
+]
+
 // The hash is a counter, never a stream. Any row can be sampled first.
 @inline(always) @overflow(wrap)
 priv fn gradient(key: u64, x: f32, z: f32) -> f32 {
@@ -51,17 +58,89 @@ pub fn noise(seed: u64, x: f32, z: f32) -> f32 {
     if x.abs() < 8388608.0 && z.abs() < 8388608.0 { sample(seed, x, z) } else { 0.0 }
 }
 
+@inline(always) @overflow(wrap)
+priv fn corner(key: u64) -> u64 {
+    let h = (key ^ (key >> 30)) * 0xbf58_476d_1ce4_e5b9
+    ((h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb) >> 60
+}
+
+@inline(always)
+priv fn gradient8(at: [u64; 8], x: simd<f32, 8>, z: simd<f32, 8>) -> simd<f32, 8> {
+    let c = std.simd.f32x8.from_array([COSINE[at[0]], COSINE[at[1]], COSINE[at[2]], COSINE[at[3]],
+        COSINE[at[4]], COSINE[at[5]], COSINE[at[6]], COSINE[at[7]]])
+    let s = std.simd.f32x8.from_array([SINE[at[0]], SINE[at[1]], SINE[at[2]], SINE[at[3]],
+        SINE[at[4]], SINE[at[5]], SINE[at[6]], SINE[at[7]]])
+    let r = std.simd.f32x8.splat(1.0) - (x * x + z * z) * std.simd.f32x8.splat(4.0 / 3.0)
+    let zero = std.simd.f32x8.splat(0.0)
+    let w = std.simd.f32x8.select(r > zero, r * r, zero)
+    w * w * (x * c + z * s)
+}
+
+// Adding 1.5 * 2^23 leaves the integer in the low bits. Landforms never sample
+// anywhere near the limit of 2^22.
+priv const ROUND: f32 = 12582912.0
+
+@inline(always)
+priv fn floor8(v: simd<f32, 8>) -> simd<f32, 8> {
+    let round = std.simd.f32x8.splat(ROUND)
+    let near = v + round - round
+    std.simd.f32x8.select(near > v, near - std.simd.f32x8.splat(1.0), near)
+}
+
+@inline(always) @overflow(wrap)
+priv fn cell(low: f32) -> u64 { ((low + ROUND).to_bits() - ROUND.to_bits()).cast_signed().to_i64().to_u64() }
+
+// Eight points with their own seeds. Each lane matches sample exactly.
+priv struct Batch {
+    priv seed: [u64; 8] = [0u64; 8]
+    priv x: [f32; 8] = [0.0f32; 8]
+    priv z: [f32; 8] = [0.0f32; 8]
+}
+
+@overflow(wrap)
+priv fn sample8(p: Batch) -> [f32; 8] {
+    let half = std.simd.f32x8.splat(0.5)
+    let one = std.simd.f32x8.splat(1.0)
+    let tall = std.simd.f32x8.splat(ALTITUDE)
+    let row = std.simd.f32x8.from_array(p.z) * std.simd.f32x8.splat(1.0 / ALTITUDE)
+    let col = std.simd.f32x8.from_array(p.x) - half * row
+    let j = floor8(row)
+    let i = floor8(col)
+    let down = std.simd.f32x8.to_array(j)
+    let along = std.simd.f32x8.to_array(i)
+    let u = col - i
+    let v = row - j
+    let dx = u + half * v
+    let dz = tall * v
+    let near = u + v < one
+    let mask = std.simd.boolx8.bitmask(near)
+    let a: u64 = 0x9e37_79b9_7f4a_7c15
+    let b: u64 = 0xd1b5_4a32_d192_ed03
+    let first = [0u64; 8]
+    let second = first
+    let third = first
+    for k in 0..8u64 {
+        let key = p.seed[k] + cell(along[k]) * a + cell(down[k]) * b
+        first[k] = corner(key + a)
+        second[k] = corner(key + b)
+        third[k] = corner(if mask >> k.to_u32() & 1 != 0 { key } else { key + a + b })
+    }
+    let below = dz - tall
+    let sum = gradient8(first, dx - one, dz) + gradient8(second, dx - half, below)
+        + gradient8(third, std.simd.f32x8.select(near, dx, dx - std.simd.f32x8.splat(1.5)), std.simd.f32x8.select(near, dz, below))
+    std.simd.f32x8.to_array(std.simd.f32x8.clamp(sum * std.simd.f32x8.splat(5.0), -1.0, 1.0))
+}
+
 // In a ridged multifractal the previous octave controls how much relief
-// survives at the next scale. Rotation keeps successive octaves off-axis.
-priv fn fractal(c: Config, seed: u64, x: f32, z: f32, octaves: u64, ridged: bool) -> f32 {
-    let u = x
-    let v = z
+// survives at the next scale.
+@inline
+priv fn fractal(c: Config, noise: [f32; 8], first: u64, octaves: u64, ridged: bool) -> f32 {
     let gain: f32 = 1.0
     let feedback: f32 = 1.0
     let sum: f32 = 0.0
     let weight: f32 = 0.0
     for octave in 0..octaves {
-        let n = sample(seed ^ octave, u, v)
+        let n = noise[first + octave]
         if ridged {
             let ridge = 1.0 - n.abs()
             let signal = ridge * ridge * feedback
@@ -72,9 +151,21 @@ priv fn fractal(c: Config, seed: u64, x: f32, z: f32, octaves: u64, ridged: bool
         }
         weight += gain
         gain *= c.persistence
+    }
+    sum / weight
+}
+
+// Rotation keeps successive octaves off-axis.
+@inline
+priv fn add_octaves(mut p: Batch, c: Config, seed: u64, x: f32, z: f32, first: u64, octaves: u64) {
+    let u = x
+    let v = z
+    for octave in 0..octaves {
+        p.seed[first + octave] = seed ^ octave
+        p.x[first + octave] = u
+        p.z[first + octave] = v
         let next = (0.8 * u + 0.6 * v) * c.lacunarity
         v = (0.8 * v - 0.6 * u) * c.lacunarity
         u = next
     }
-    sum / weight
 }

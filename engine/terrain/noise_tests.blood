@@ -30,3 +30,17 @@ test "noise is stable and bounded for all seed bits" {
     }
     assert lo < -0.5 && hi > 0.5
 }
+
+test "eight samples at once match single ones, including lattice points and negative cells" {
+    for round in 0..200u64 {
+        let p = Batch {}
+        for k in 0..8u64 {
+            let t = (round * 8 + k).to_f32()
+            p.seed[k] = round * 977 ^ k
+            p.x[k] = if k < 2 { t - 800.0 } else { (t - 800.0) * 1.37 }
+            p.z[k] = if k == 1 { 0.0 } else { (900.0 - t) * 0.619 }
+        }
+        let n = sample8(p)
+        for k in 0..8u64 { assert n[k] == sample(p.seed[k], p.x[k], p.z[k]) }
+    }
+}
