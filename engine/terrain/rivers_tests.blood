@@ -18,10 +18,9 @@ priv fn bowl(notch: f32) -> Vec<f32> {
 
 test "water leaves a hollow through its lowest exit and every route ends at an outlet" {
     let h = bowl(40.0)
-    let r = route(h, 32, 32, 10.0, 10.0)
+    let r = provide { std.tasks.PoolTasks } { route(h, 32, 32, 10.0, 10.0) }
     assert r.order.len() == h.len()
     assert r.level[14 * 32 + 15] == 40.0
-    let area = runoff(r)
     let total: f32 = 0.0
     for start in 0..h.len() {
         let i = start
@@ -34,16 +33,85 @@ test "water leaves a hollow through its lowest exit and every route ends at an o
             assert steps < h.len()
         }
         assert h[i] <= 0.0 || i % 32 == 0 || i % 32 == 31 || i < 32 || i >= 31 * 32
-        if r.dest[start].to_u64() == start { total += area[start] }
+        if r.dest[start].to_u64() == start { total += r.area[start] }
     }
     assert total == 1024.0
+}
+
+// The same flood with one queue for every cell.
+priv fn plain_route(h: Vec<f32>, w: u64, rows: u64, dx: f32, dz: f32) -> (Vec<u64>, Vec<u32>, Vec<f32>) {
+    let level = Vec.filled<f32>(h.len(), -1.0)
+    let dest = Vec.new<u32>()
+    let order = Vec.new<u64>()
+    let queue = std.BinaryHeap.with_capacity<u64>(64)
+    for i in 0..h.len() {
+        dest.push(i.to_u32())
+        if is_outlet(h[i], i % w, i / w, w, rows) {
+            level[i] = h[i].max(0.0)
+            queue.push(~flood_key(level[i], level[i], i))
+        }
+    }
+    let near = [1.0 / dx, 1.0 / dz, 1.0 / (dx * dx + dz * dz).sqrt()]
+    while queue.pop() is .Some(key) {
+        let i = ~key & CELL
+        let col = i % w
+        let row = i / w
+        order.push(i)
+        let steepest: f32 = 0.0
+        for z in row.saturating_sub(1)..=std.num.min(row + 1, rows - 1) {
+            for x in col.saturating_sub(1)..=std.num.min(col + 1, w - 1) {
+                let j = z * w + x
+                if level[j] < 0.0 {
+                    level[j] = h[j].max(level[i])
+                    dest[j] = i.to_u32()
+                    queue.push(~flood_key(level[j], h[j], j))
+                } else if level[j] < level[i] && level[i] == h[i] && dest[i].to_u64() != i {
+                    let slope = (level[i] - level[j]) * near[if z == row { 0 } else if x == col { 1 } else { 2 }]
+                    if slope > steepest {
+                        steepest = slope
+                        dest[i] = j.to_u32()
+                    }
+                }
+            }
+        }
+    }
+    (order, dest, level)
+}
+
+test "routes match a plain flood on rough ground, terraces and narrow grids" {
+    for (w, rows) in [(65u64, 97u64), (131, 40), (3, 70), (70, 3), (2, 9), (9, 2)] {
+        for step in [0.0f32, 1.0, 9.0] {
+            let h = Vec.with_capacity<f32>(w * rows)
+            for z in 0..rows {
+                for x in 0..w {
+                    let y = 40.0 * noise(7, x.to_f32() * 0.31, z.to_f32() * 0.27) + 30.0 * noise(9, x.to_f32() * 0.05, z.to_f32() * 0.06) + 18.0
+                    // Terraces leave wide flats and many cells of equal height.
+                    h.push(if step > 0.0 { (y / step).round() * step } else { y })
+                }
+            }
+            let (order, dest, level) = plain_route(h, w, rows, 10.0, 14.0)
+            let r = provide { std.tasks.PoolTasks } { route(h, w, rows, 10.0, 14.0) }
+            assert r.level == level && r.dest == dest && r.order.len() == h.len()
+            let area = Vec.filled<f32>(h.len(), 1.0)
+            for k in 0..order.len() {
+                let i = order[order.len() - 1 - k]
+                if dest[i].to_u64() != i { area[dest[i].to_u64()] += area[i] }
+            }
+            assert r.area == area
+            for stream in [1.0f32, 5.0] {
+                let streams = Vec.new<u32>()
+                for i in order { if area[i] >= stream && h[i] > 0.0 { streams.push(i.to_u32()) } }
+                assert find_streams(h, r, stream) == streams
+            }
+        }
+    }
 }
 
 test "a lake is flat, stops at its exit and a crater keeps its walls" {
     let h = bowl(40.0)
     let bed = h.clone()
     let wet = Vec.filled<f32>(h.len(), DRY)
-    let r = route(h, 32, 32, 10.0, 10.0)
+    let r = provide { std.tasks.PoolTasks } { route(h, 32, 32, 10.0, 10.0) }
     flood_lakes(mut h, mut wet, r, 32, 5.0, 100.0, 12)
     let cells: u64 = 0
     for i in 0..h.len() {

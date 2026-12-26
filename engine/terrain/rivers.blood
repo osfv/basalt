@@ -1,92 +1,329 @@
 namespace basalt.terrain
 
-// Where rain goes from each cell. Order runs from the outlets upstream, so a
-// reverse walk visits every tributary before the channel it joins.
+// Where rain goes from each cell. Every cell comes after all its tributaries
+// in the order, so a reverse walk starts at the outlets.
 priv struct Routes {
     priv order: Vec<u32>
     priv dest: Vec<u32>
     /// Height of the terrain after filling each hollow to its lowest exit.
     priv level: Vec<f32>
+    /// Number of cells that drain through each cell, including itself.
+    priv area: Vec<f32>
+    priv pools: Pools
 }
+
+// Cells whose level occurs in standing water, in the order the flood reaches
+// them. Marks hold a bit for the hash of each such level.
+priv struct Pools {
+    priv cells: Vec<u32>
+    priv marks: Vec<u64>
+}
+
+priv const CELL: u64 = 0x3f_ffff
+priv const NO_CELL: u32 = 0xffff_ffff
+priv const MARKS: u64 = 1 << 14
 
 // Order the flood by level, then by depth so that it follows the floor of a
 // hollow. Shuffle what remains, or flat ground drains in parallel lines.
-// The heap pops its largest key first. A grid has at most 2^22 cells.
+// The smallest key comes first. A grid has at most 2^22 cells.
 @inline @overflow(wrap)
 priv fn flood_key(level: f32, height: f32, i: u64) -> u64 {
     let depth = ((level - height) * 4.0).min(127.0).to_u64()
     let mix = (i * 0x9e37_79b9_7f4a_7c15) >> 61
-    ~((level.to_bits().to_u64() << 32) | ((127 - depth) << 25) | (mix << 22) | i)
+    (level.to_bits().to_u64() << 32) | ((127 - depth) << 25) | (mix << 22) | i
 }
 
-// Cells at sea level or on the border drain away. Flood inland from them, always
-// continuing from the lowest cell reached. Slopes then drain to their steepest
-// neighbour and hollows drain towards the exit that the flood came through.
-priv fn route(h: Vec<f32>, w: u64, rows: u64, dx: f32, dz: f32) -> Routes {
+@inline @overflow(wrap)
+priv fn level_hash(level: f32) -> u64 { (level.to_bits().to_u64() * 0x9e37_79b9_7f4a_7c15) >> 44 }
+
+@inline
+priv fn Pools.may_hold(p: Pools, level: f32) -> bool {
+    let k = level_hash(level)
+    p.marks[k >> 6] >> (k & 63) & 1 != 0
+}
+
+// Cells at sea level or on the border drain away.
+@inline
+priv fn is_outlet(y: f32, col: u64, row: u64, w: u64, rows: u64) -> bool {
+    y <= 0.0 || col == 0 || col + 1 == w || row == 0 || row + 1 == rows
+}
+
+priv const BASIN_ROWS: u64 = 32
+
+// Follow the lowest neighbours down from every cell. Return the cell at the
+// bottom, which is an outlet or the floor of a hollow.
+priv fn basins(h: Vec<f32>, w: u64, rows: u64) -> Vec<u32> needs { std.tasks.Tasks } {
     let n = h.len()
-    let level = Vec.filled<f32>(n, -1.0)
-    let dest = Vec.with_capacity<u32>(n)
-    let order = Vec.with_capacity<u32>(n)
-    let front = std.BinaryHeap.with_capacity<u64>(4096)
-    for i in 0..n {
-        dest.push(i.to_u32())
-        let col = i % w
-        if h[i] <= 0.0 || col == 0 || col + 1 == w || i < w || i + w >= n {
-            level[i] = h[i].max(0.0)
-            front.push(flood_key(level[i], level[i], i))
+    let root = Vec.filled<u32>(n, 0)
+    let cells = root.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut cells, w * BASIN_ROWS) { band, mut part =>
+        let base = band * w * BASIN_ROWS
+        for k in 0..part.len() / w {
+            let row = band * BASIN_ROWS + k
+            for col in 0..w {
+                let i = row * w + col
+                let best = i
+                if !is_outlet(h[i], col, row, w, rows) {
+                    let low = h[i]
+                    for first in [i - w - 1, i - 1, i + w - 1] {
+                        for j in first..first + 3 {
+                            let y = h[j]
+                            best = if y < low { j } else { best }
+                            low = if y < low { y } else { low }
+                        }
+                    }
+                }
+                part[k * w + col] = best.to_u32()
+            }
+        }
+        // Shorten every path to where it ends or leaves the band.
+        for k in 0..part.len() {
+            let end = part[k].to_u64()
+            while end >= base && end < base + part.len() && part[end - base].to_u64() != end { end = part[end - base].to_u64() }
+            let i = k
+            while part[i].to_u64() != end {
+                let next = part[i].to_u64() - base
+                part[i] = end.to_u32()
+                i = next
+            }
         }
     }
-    let near = [1.0 / dx, 1.0 / dz, 1.0 / (dx * dx + dz * dz).sqrt()]
-    while front.pop() is .Some(key) {
-        let i = ~key & 0x3f_ffff
-        order.push(i.to_u32())
-        let col = i % w
-        let row = i / w
-        let x0 = if col == 0 { col } else { col - 1 }
-        let z0 = if row == 0 { row } else { row - 1 }
-        let steepest: f32 = 0.0
-        for z in z0..=std.num.min(row + 1, rows - 1) {
-            for x in x0..=std.num.min(col + 1, w - 1) {
-                let j = z * w + x
-                if level[j] < 0.0 {
-                    level[j] = h[j].max(level[i])
-                    dest[j] = i.to_u32()
-                    front.push(flood_key(level[j], h[j], j))
-                } else if level[j] < level[i] && level[i] == h[i] && dest[i].to_u64() != i {
-                    let slope = (level[i] - level[j]) * near[if z == row { 0 } else if x == col { 1 } else { 2 }]
-                    if slope > steepest {
-                        steepest = slope
-                        dest[i] = j.to_u32()
+    // Then join the paths across bands. Each pass doubles their reach.
+    let next = Vec.filled<u32>(n, 0)
+    loop {
+        let out = next.slice_mut(0, n)
+        std.tasks.par_for_chunks_mut(mut out, w * BASIN_ROWS) { band, mut part =>
+            let base = band * w * BASIN_ROWS
+            for k in 0..part.len() { part[k] = root[root[base + k].to_u64()] }
+        }
+        let done = next == root
+        std.mem.swap(mut root, mut next)
+        if done { return root }
+    }
+}
+
+// Whether a cell in a hollow touches another basin or one that has an outlet.
+@derive(Copy, Eq)
+priv enum Edge { Inside, Shared, Drained }
+
+// Fill each hollow to its lowest exit. Water rises from basin to basin over
+// the lowest pass between them, always starting from the lowest one reached.
+priv fn fill(h: Vec<f32>, w: u64, rows: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = h.len()
+    let root = basins(h, w, rows)
+    // Water level of each basin, stored at its lowest cell. It is zero where
+    // the basin has an outlet and infinite until the flood gets there.
+    let water = Vec.filled<f32>(n, 0.0)
+    let cells = water.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut cells, w) { row, mut part =>
+        for col in 0..w {
+            if !is_outlet(h[row * w + col], col, row, w, rows) { part[col] = std.f32.INFINITY }
+        }
+    }
+    let edge = Vec.filled<Edge>(n, Edge.Inside)
+    let kinds = edge.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut kinds, w) { row, mut part =>
+        if row == 0 || row + 1 == rows { return }
+        for col in 1..w - 1 {
+            let i = row * w + col
+            let r = root[i]
+            if water[r.to_u64()] == 0.0 { continue }
+            let a = [root[i - w - 1], root[i - w], root[i - w + 1], root[i - 1]]
+            let b = [root[i + 1], root[i + w - 1], root[i + w], root[i + w + 1]]
+            if a == [r; 4] && b == [r; 4] { continue }
+            part[col] = .Shared
+            for k in 0..4u64 {
+                if water[a[k].to_u64()] == 0.0 || water[b[k].to_u64()] == 0.0 { part[col] = .Drained }
+            }
+        }
+    }
+    // Link the cells along the edge of each hollow.
+    let head = Vec.filled<u32>(n, NO_CELL)
+    let next = Vec.filled<u32>(n, NO_CELL)
+    let queue = std.BinaryHeap.with_capacity<u64>(4096)
+    for i in 0..n {
+        if edge[i] == .Inside { continue }
+        let r = root[i].to_u64()
+        next[i] = head[r]
+        head[r] = i.to_u32()
+        if edge[i] == .Shared { continue }
+        for first in [i - w - 1, i - 1, i + w - 1] {
+            for j in first..first + 3 {
+                let pass = h[i].max(h[j])
+                if pass < water[r] && water[root[j].to_u64()] == 0.0 {
+                    water[r] = pass
+                    queue.push(~((pass.to_bits().to_u64() << 32) | r))
+                }
+            }
+        }
+    }
+    while queue.pop() is .Some(key) {
+        let r = ~key & CELL
+        let y = std.f32.from_bits((~key >> 32).to_u32())
+        if y != water[r] { continue }
+        let cell = head[r]
+        while cell != NO_CELL {
+            let i = cell.to_u64()
+            cell = next[i]
+            for first in [i - w - 1, i - 1, i + w - 1] {
+                for j in first..first + 3 {
+                    let o = root[j].to_u64()
+                    if water[o] <= y { continue }
+                    let pass = y.max(h[i]).max(h[j])
+                    if pass < water[o] {
+                        water[o] = pass
+                        queue.push(~((pass.to_bits().to_u64() << 32) | o))
                     }
                 }
             }
         }
     }
-    Routes { order, dest, level }
+    let level = Vec.filled<f32>(n, 0.0)
+    let out = level.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut out, w) { row, mut part =>
+        for col in 0..w {
+            let i = row * w + col
+            part[col] = h[i].max(water[root[i].to_u64()])
+        }
+    }
+    level
 }
 
-// Number of cells that drain through each cell, including itself.
-priv fn runoff(r: Routes) -> Vec<f32> {
-    let area = Vec.filled<f32>(r.order.len(), 1.0)
-    let k = r.order.len()
-    while k > 0 {
-        k -= 1
-        let i = r.order[k].to_u64()
-        let j = r.dest[i].to_u64()
-        if i != j { area[j] += area[i] }
+// Point each cell at its steepest lower neighbour. Outlets point at
+// themselves and cells on level water at nothing yet.
+priv fn descend(h: Vec<f32>, level: Vec<f32>, w: u64, rows: u64, dx: f32, dz: f32) -> Vec<u32> needs { std.tasks.Tasks } {
+    let near = [1.0 / dx, 1.0 / dz, 1.0 / (dx * dx + dz * dz).sqrt()]
+    let dest = Vec.filled<u32>(h.len(), NO_CELL)
+    let cells = dest.slice_mut(0, h.len())
+    std.tasks.par_for_chunks_mut(mut cells, w) { row, mut part =>
+        for col in 0..w {
+            let i = row * w + col
+            let y = level[i]
+            if is_outlet(h[i], col, row, w, rows) {
+                part[col] = i.to_u32()
+                continue
+            }
+            if y != h[i] { continue }
+            let steepest: f32 = 0.0
+            for (z, j) in [(0u64, i - w), (1, i), (2, i + w)] {
+                for x in 0..3u64 {
+                    let k = j + x - 1
+                    if level[k] >= y { continue }
+                    let slope = (y - level[k]) * near[if z == 1 { 0 } else if x == 1 { 1 } else { 2 }]
+                    if slope > steepest {
+                        steepest = slope
+                        part[col] = k.to_u32()
+                    }
+                }
+            }
+        }
     }
-    area
+    dest
+}
+
+// Slopes drain to their steepest neighbour. Level water drains towards the
+// exit that the flood came through. The flood starts at the exits and always
+// continues from the cell with the smallest key.
+priv fn drain_pools(mut dest: Vec<u32>, h: Vec<f32>, level: Vec<f32>, w: u64) -> Pools {
+    let pools = Pools { cells: [], marks: Vec.filled<u64>(MARKS, 0) }
+    for i in 0..dest.len() {
+        if dest[i] != NO_CELL { continue }
+        let k = level_hash(level[i])
+        pools.marks[k >> 6] |= 1 << (k & 63)
+    }
+    let keys = Vec.new<u64>()
+    for i in 0..dest.len() {
+        if level[i] > 0.0 && pools.may_hold(level[i]) { keys.push(flood_key(level[i], h[i], i)) }
+    }
+    keys.sort_u64()
+    let queue = std.BinaryHeap.with_capacity<u64>(4096)
+    let k: u64 = 0
+    while k < keys.len() {
+        let first = k
+        while k < keys.len() && keys[k] >> 32 == keys[first] >> 32 { k += 1 }
+        for key in keys[first..k] {
+            if dest[key & CELL] != NO_CELL { queue.push(~key) }
+        }
+        while queue.pop() is .Some(key) {
+            let i = ~key & CELL
+            pools.cells.push(i.to_u32())
+            // Border cells can touch a pool too. Only cells inside wait here.
+            let x0 = if i % w == 0 { 1u64 } else { 0 }
+            let x1 = if i % w + 1 == w { 1u64 } else { 2 }
+            for z in 0..3u64 {
+                if (z == 0 && i < w) || (z == 2 && i + w >= dest.len()) { continue }
+                for x in x0..=x1 {
+                    let j = i + z * w + x - w - 1
+                    if dest[j] != NO_CELL { continue }
+                    dest[j] = i.to_u32()
+                    queue.push(~flood_key(level[j], h[j], j))
+                }
+            }
+        }
+    }
+    pools
+}
+
+priv fn route(h: Vec<f32>, w: u64, rows: u64, dx: f32, dz: f32) -> Routes needs { std.tasks.Tasks } {
+    let n = h.len()
+    let level = fill(h, w, rows)
+    let dest = descend(h, level, w, rows, dx, dz)
+    let pools = drain_pools(mut dest, h, level, w)
+    // Walk down from each spring until another tributary is still missing.
+    let missing = Vec.filled<u8>(n, 0)
+    for i in 0..n {
+        let j = dest[i].to_u64()
+        if i != j { missing[j] += 1 }
+    }
+    let area = Vec.filled<f32>(n, 1.0)
+    let order = Vec.with_capacity<u32>(n)
+    for spring in 0..n {
+        let i = spring
+        while missing[i] == 0 {
+            missing[i] = 255
+            order.push(i.to_u32())
+            let j = dest[i].to_u64()
+            if i == j { break }
+            area[j] += area[i]
+            missing[j] -= 1
+            i = j
+        }
+    }
+    Routes { order, dest, level, area, pools }
+}
+
+// Stream cells from the outlets upstream, in the order the flood reaches them.
+priv fn find_streams(h: Vec<f32>, r: Routes, stream: f32) -> Vec<u32> {
+    let slopes = Vec.new<u64>()
+    for i in 0..h.len() {
+        if r.area[i] >= stream && h[i] > 0.0 && !r.pools.may_hold(r.level[i]) {
+            slopes.push(flood_key(r.level[i], r.level[i], i))
+        }
+    }
+    slopes.sort_u64()
+    let streams = Vec.new<u32>()
+    let k: u64 = 0
+    for cell in r.pools.cells {
+        let i = cell.to_u64()
+        if r.area[i] < stream || h[i] <= 0.0 { continue }
+        let level = r.level[i].to_bits().to_u64()
+        while k < slopes.len() && slopes[k] >> 32 < level {
+            streams.push((slopes[k] & CELL).to_u32())
+            k += 1
+        }
+        streams.push(cell)
+    }
+    for key in slopes[k..] { streams.push((key & CELL).to_u32()) }
+    streams
 }
 
 // Lower the rim where a stream leaves a hollow, by at most limit. Shallow
 // hollows drain completely. Deep ones keep a lake.
-priv fn breach(mut h: Vec<f32>, r: Routes, area: Vec<f32>, stream: f32, limit: f32) {
-    let k = r.order.len()
-    while k > 0 {
-        k -= 1
-        let i = r.order[k].to_u64()
+priv fn breach(mut h: Vec<f32>, r: Routes, stream: f32, limit: f32) {
+    for cell in r.order {
+        let i = cell.to_u64()
         let j = r.dest[i].to_u64()
-        if i == j || area[i] < stream || h[j] <= h[i] { continue }
+        if i == j || r.area[i] < stream || h[j] <= h[i] { continue }
         h[j] = h[j].min(h[i].max(r.level[j] - limit).max(0.0))
     }
 }
@@ -153,8 +390,8 @@ priv struct Reach {
 // Eight-way routing leaves corners in every channel. Relax each point towards
 // its neighbours along the stream, then keep the surface falling downstream.
 priv fn relax(mut points: Vec<Reach>, r: Routes, source: Vec<u32>, streams: [u32]) {
+    let last = points.clone()
     for _pass in 0..6u64 {
-        let last = points.clone()
         for cell in streams {
             let i = cell.to_u64()
             let j = r.dest[i].to_u64()
@@ -163,6 +400,7 @@ priv fn relax(mut points: Vec<Reach>, r: Routes, source: Vec<u32>, streams: [u32
             points[i].x = 0.5 * last[i].x + 0.25 * (last[j].x + last[k].x)
             points[i].z = 0.5 * last[i].z + 0.25 * (last[j].z + last[k].z)
         }
+        for cell in streams { last[cell.to_u64()] = points[cell.to_u64()] }
     }
 }
 
@@ -206,33 +444,31 @@ priv fn draw_reach(
 
 /// Carve connected rivers, leave lakes in the deep hollows and return the
 /// water depth of every cell. Wet cells hold the height of the water surface.
-priv fn flow(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) -> Vec<f32> {
+priv fn flow(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) -> Vec<f32> needs { std.tasks.Tasks } {
     let n = h.len()
     let w = c.width
     let wet = Vec.filled<f32>(n, DRY)
     if w < 16 || c.height < 16 { return wet }
     let stream = (0.003 * n.to_f32()).max(24.0)
     let first = route(h, w, c.height, dx, dz)
-    let first_area = runoff(first)
-    breach(mut h, first, first_area, stream, 0.02 * c.elevation)
+    breach(mut h, first, stream, 0.02 * c.elevation)
     let r = route(h, w, c.height, dx, dz)
-    let area = runoff(r)
     flood_lakes(mut h, mut wet, r, w, 0.004 * c.elevation, 0.08 * c.elevation, n / 5000 + 12)
 
-    let streams = Vec.new<u32>()
+    let streams = find_streams(h, r, stream)
     let points = Vec.filled<Reach>(n, Reach {})
     let source = Vec.with_capacity<u32>(n)
     for i in 0..n {
         source.push(i.to_u32())
-        points[i] = Reach { x: (i % w).to_f32() * dx, z: (i / w).to_f32() * dz, y: r.level[i] }
     }
-    for cell in r.order {
+    for cell in streams {
         let i = cell.to_u64()
-        if area[i] < stream || h[i] <= 0.0 { continue }
-        streams.push(cell)
         let j = r.dest[i].to_u64()
+        for k in [i, j] {
+            points[k] = Reach { x: (k % w).to_f32() * dx, z: (k / w).to_f32() * dz, y: r.level[k] }
+        }
         let k = source[j].to_u64()
-        if i != j && (k == j || area[i] > area[k]) { source[j] = cell }
+        if i != j && (k == j || r.area[i] > r.area[k]) { source[j] = cell }
     }
     relax(mut points, r, source, streams)
     let cell_area = dx * dz
@@ -253,7 +489,7 @@ priv fn flow(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) -> Vec<f32> {
             if i == j || (wet[i] > 0.0 && wet[j] > 0.0 && r.level[i] == r.level[j]) { continue }
             // The dry walls above a deep lake have no stream along them.
             if points[i].y > h[i] + 0.5 * c.elevation * 0.02 && wet[i] <= 0.0 { continue }
-            let radius = (0.008 * (area[i] * cell_area).sqrt()).max(finest)
+            let radius = (0.008 * (r.area[i] * cell_area).sqrt()).max(finest)
             draw_reach(mut h, mut wet, w, c.height, points[i], points[j], radius, 0.12 * radius, dx, dz, banks)
         }
     }

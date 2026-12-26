@@ -2,17 +2,19 @@ namespace basalt.terrain
 
 // Cut channels along the routes that runoff takes to the sea, crossing any
 // hollow on the way. Each cell passes its area on after all its tributaries.
-priv fn incise(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) {
+priv fn incise(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) needs { std.tasks.Tasks } {
     let w = c.width
     let routes = route(h, w, c.height, dx, dz)
-    let area = runoff(routes)
-    breach(mut h, routes, area, (0.001 * h.len().to_f32()).max(8.0), 0.03 * c.elevation)
+    breach(mut h, routes, (0.001 * h.len().to_f32()).max(8.0), 0.03 * c.elevation)
 
     // Reuse the area buffer for incision. Working upstream lets each bed
     // use its downstream elevation after cutting, stopping above sea level.
     let depth = (dx * dz).sqrt() * 0.38
-    for cell in routes.order {
-        let i = cell.to_u64()
+    let area = std.mem.take(mut routes.area)
+    let k = routes.order.len()
+    while k > 0 {
+        k -= 1
+        let i = routes.order[k].to_u64()
         let j = routes.dest[i].to_u64()
         if i == j || area[i] < 4.0 || h[i] < routes.level[i] {
             area[i] = 0.0
@@ -24,14 +26,16 @@ priv fn incise(mut h: Vec<f32>, c: Config, dx: f32, dz: f32) {
     }
     // Broaden the channels over their banks to soften eight-way grid bias.
     let depths = area
-    for row in 1..(c.height - 1) {
+    let cells = h.slice_mut(0, w * c.height)
+    std.tasks.par_for_chunks_mut(mut cells, w) { row, mut part =>
+        if row == 0 || row + 1 == c.height { return }
         for col in 1..(w - 1) {
             let i = row * w + col
-            if h[i] <= 0.0 { continue }
+            if part[col] <= 0.0 { continue }
             let side = depths[i - 1] + depths[i + 1] + depths[i - w] + depths[i + w]
             let diagonal = depths[i - w - 1] + depths[i - w + 1] + depths[i + w - 1] + depths[i + w + 1]
             let cut = (6.0 * depths[i] + 2.0 * side + diagonal) / 18.0
-            h[i] -= cut.min(0.95 * h[i])
+            part[col] -= cut.min(0.95 * part[col])
         }
     }
 }
