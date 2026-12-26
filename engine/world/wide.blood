@@ -59,16 +59,45 @@ priv fn wide_fourth(x: simd<f32, 8>) -> simd<f32, 8> {
     xx * xx
 }
 
+// Converting a vector to integers saturates and compiles to eight scalar
+// conversions. Adding 1.5 * 2^23 to a smaller number instead rounds it to an
+// integer and leaves its low 22 bits at the bottom of the mantissa.
+priv const WHOLE: f32 = 12582912.0
+priv const WHOLE_LIMIT: f32 = 4194304.0
+
 @inline(always)
-priv fn wide_floor(x: simd<f32, 8>) -> simd<f32, 8> {
-    let whole = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(x))
+priv fn wide_bits(x: simd<f32, 8>) -> simd<i32, 8> {
+    let bytes = [0u8; 32]
+    std.simd.f32x8.store(x, mut bytes, 0)
+    std.simd.i32x8.load(bytes, 0)
+}
+
+@inline(always)
+priv fn near_floor(x: simd<f32, 8>) -> simd<f32, 8> {
+    let whole = (x + wide(WHOLE)) - wide(WHOLE)
     pick(whole > x, whole - wide(1.0), whole)
 }
 
-// Cell coordinates wrapped to a power-of-two period.
+// Round down, and wrap the cell coordinates to a power-of-two period.
 @inline(always)
-priv fn wide_cell(x: simd<f32, 8>, period: i32) -> simd<i32, 8> {
-    std.simd.f32x8.to_i32(x) & std.simd.i32x8.splat(period - 1)
+priv fn wide_cell(x: simd<f32, 8>, period: i32) -> (simd<f32, 8>, simd<i32, 8>) {
+    if std.simd.boolx8.bitmask(std.simd.f32x8.abs(x) < wide(WHOLE_LIMIT)) != 255 { return far_cell(x, period) }
+    let whole = near_floor(x)
+    (whole, wide_bits(whole + wide(WHOLE)) & std.simd.i32x8.splat(period - 1))
+}
+
+@cold
+priv fn far_cell(x: simd<f32, 8>, period: i32) -> (simd<f32, 8>, simd<i32, 8>) {
+    let cut = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(x))
+    let whole = pick(cut > x, cut - wide(1.0), cut)
+    (whole, std.simd.f32x8.to_i32(whole) & std.simd.i32x8.splat(period - 1))
+}
+
+// Truncate numbers from 0 up to WHOLE_LIMIT.
+@inline(always)
+priv fn wide_index(x: simd<f32, 8>) -> (simd<f32, 8>, simd<i32, 8>) {
+    let whole = near_floor(x)
+    (whole, wide_bits(whole + wide(WHOLE)) & std.simd.i32x8.splat(0x3f_ffff))
 }
 
 @inline(always)
@@ -84,13 +113,11 @@ priv fn wide_field(values: [f32], u: simd<f32, 8>, v: simd<f32, 8>) -> simd<f32,
     let side = PATTERN_SIDE.to_i32()
     let x = u * wide(PATTERN_SIDE.to_f32()) - wide(0.5)
     let y = v * wide(PATTERN_SIDE.to_f32()) - wide(0.5)
-    let i = wide_floor(x)
-    let j = wide_floor(y)
+    let (i, x0) = wide_cell(x, side)
+    let (j, y0) = wide_cell(y, side)
     let one = std.simd.i32x8.splat(1)
     let mask = std.simd.i32x8.splat(side - 1)
     let row = std.simd.i32x8.splat(side)
-    let x0 = wide_cell(i, side)
-    let y0 = wide_cell(j, side)
     let x1 = (x0 + one) & mask
     let a = y0 * row
     let b = ((y0 + one) & mask) * row
@@ -115,13 +142,12 @@ priv fn wide_layer(data: [f32], at: simd<i32, 8>, x: simd<f32, 8>, y: simd<f32, 
 
 @overflow(wrap)
 priv fn wide_rock_sample(data: [f32], p: Wide3) -> simd<f32, 8> {
-    let x = wide_floor(p.x)
-    let y = wide_floor(p.y)
-    let z = wide_floor(p.z)
     let period = ROCK_PERIOD.to_i32()
+    let (x, i) = wide_cell(p.x, period)
+    let (y, j) = wide_cell(p.y, period)
+    let (z, k) = wide_cell(p.z, period)
     let slice = std.simd.i32x8.splat(ROCK_SLICE.to_i32())
-    let at = wide_cell(x, period) + wide_cell(y, period) * std.simd.i32x8.splat(ROCK_ROW.to_i32())
-        + wide_cell(z, period) * slice
+    let at = i + j * std.simd.i32x8.splat(ROCK_ROW.to_i32()) + k * slice
     let a = wide_layer(data, at, p.x - x, p.y - y)
     let b = wide_layer(data, at + slice, p.x - x, p.y - y)
     wide_mix(a, b, p.z - z)
@@ -228,8 +254,9 @@ priv fn wide_sky(light: Light, dir: Wide3, maps: Patterns) -> Wide3 {
 
 @inline(always)
 priv fn wide_code(x: simd<f32, 8>, exposure: f32) -> [i32; 8] {
-    let level = std.simd.f32x8.to_i32(x * wide(exposure) * wide(4096.0) + wide(0.5))
-    std.simd.i32x8.to_array(std.simd.i32x8.clamp(level, 0, 16384))
+    let level = x * wide(exposure) * wide(4096.0) + wide(0.5)
+    let bounded = std.simd.f32x8.min(std.simd.f32x8.max(level, wide(0.0)), wide(16384.0))
+    std.simd.i32x8.to_array(wide_index(bounded).1)
 }
 
 @inline(always)
@@ -312,19 +339,21 @@ priv fn blend_texels(a: WideTexel, b: WideTexel, t: simd<f32, 8>) -> WideTexel {
 priv fn wide_mirror(mirror: Reflection, u: simd<f32, 8>, z: simd<f32, 8>) -> WideTexel {
     let width = mirror.buffer.width.to_i32()
     let height = mirror.buffer.height.to_i32()
-    let x = std.simd.f32x8.clamp(u * wide(width.to_f32()) - wide(0.5), 0.0, (width - 1).to_f32())
-    let y = std.simd.f32x8.clamp(z * wide(height.to_f32()) - wide(0.5), 0.0, (height - 1).to_f32())
+    // Lanes outside the image can hold NaN, which max turns into zero.
+    let zero = wide(0.0)
+    let x = std.simd.f32x8.min(std.simd.f32x8.max(u * wide(width.to_f32()) - wide(0.5), zero), wide((width - 1).to_f32()))
+    let y = std.simd.f32x8.min(std.simd.f32x8.max(z * wide(height.to_f32()) - wide(0.5), zero), wide((height - 1).to_f32()))
     let one = std.simd.i32x8.splat(1)
-    let left = std.simd.f32x8.to_i32(x)
-    let row = std.simd.f32x8.to_i32(y)
+    let (i, left) = wide_index(x)
+    let (j, row) = wide_index(y)
     let right = std.simd.i32x8.min(left + one, std.simd.i32x8.splat(width - 1))
     let a = row * std.simd.i32x8.splat(width)
     let b = std.simd.i32x8.min(row + one, std.simd.i32x8.splat(height - 1)) * std.simd.i32x8.splat(width)
-    let dx = x - std.simd.i32x8.to_f32(left)
+    let dx = x - i
     let s: [Sample] = mirror.buffer.samples
     let top = blend_texels(texels(s, std.simd.i32x8.to_array(a + left)), texels(s, std.simd.i32x8.to_array(a + right)), dx)
     let bottom = blend_texels(texels(s, std.simd.i32x8.to_array(b + left)), texels(s, std.simd.i32x8.to_array(b + right)), dx)
-    blend_texels(top, bottom, y - std.simd.i32x8.to_f32(row))
+    blend_texels(top, bottom, y - j)
 }
 
 // Rays that miss the mirror image march over the ground one at a time.
@@ -390,8 +419,8 @@ priv fn wide_column(scene: Scene, p: Wide3, ray_depth: simd<f32, 8>) -> simd<f32
     }
     let u = wide((w - 1).to_f32()) * wide_saturate((p.x - wide(b.lo.x)) / wide(b.hi.x - b.lo.x))
     let v = wide((h - 1).to_f32()) * wide_saturate((p.z - wide(b.lo.z)) / wide(b.hi.z - b.lo.z))
-    let i = std.simd.i32x8.min(std.simd.f32x8.to_i32(u), std.simd.i32x8.splat((w - 2).to_i32()))
-    let j = std.simd.i32x8.min(std.simd.f32x8.to_i32(v), std.simd.i32x8.splat((h - 2).to_i32()))
+    let i = std.simd.i32x8.min(wide_index(u).1, std.simd.i32x8.splat((w - 2).to_i32()))
+    let j = std.simd.i32x8.min(wide_index(v).1, std.simd.i32x8.splat((h - 2).to_i32()))
     let one = std.simd.i32x8.splat(1)
     let row = std.simd.i32x8.splat(w.to_i32())
     let at = j * row + i
@@ -456,10 +485,11 @@ priv fn touches_water(scene: Scene, x: simd<f32, 8>, z: simd<f32, 8>) -> bool {
     let u = (x - wide(b.lo.x)) / wide(b.hi.x - b.lo.x) * wide((w - 1).to_f32())
     let v = (z - wide(b.lo.z)) / wide(b.hi.z - b.lo.z) * wide((h - 1).to_f32())
     let zero = wide(0.0)
-    let inside = std.simd.boolx8.bitmask((u >= zero) & (v >= zero) & (u < wide((w - 1).to_f32())) & (v < wide((h - 1).to_f32())))
+    let within = (u >= zero) & (v >= zero) & (u < wide((w - 1).to_f32())) & (v < wide((h - 1).to_f32()))
+    let inside = std.simd.boolx8.bitmask(within)
     if inside == 0 { return false }
-    let i = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(u))
-    let j = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(v))
+    let i = std.simd.i32x8.to_array(wide_index(pick(within, u, zero)).1)
+    let j = std.simd.i32x8.to_array(wide_index(pick(within, v, zero)).1)
     for k in 0..LANES {
         if inside >> k.to_u32() & 1 != 0 && scene.damp[j[k].to_u64() * w + i[k].to_u64()] != 0 { return true }
     }
