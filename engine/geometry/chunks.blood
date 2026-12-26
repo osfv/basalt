@@ -27,6 +27,7 @@ pub struct Grid {
     priv chunks: Vec<Chunk>
     priv detail: Refinement = Refinement {}
     priv ridges: Ridges = Ridges {}
+    priv lattice: Lattice = Lattice {}
 }
 
 pub fn Grid.empty() -> Grid { Grid { width: 0, height: 0, columns: 0, size: 0.0, chunks: [] } }
@@ -69,7 +70,10 @@ priv fn plan_grid(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Gri
             chunks.push(Chunk { x, z, end_x, end_z, bounds: Aabb.point(vertices[z * width + x].position) })
         }
     }
-    Grid { width, height, columns, size: cell, chunks, ridges: find_ridges(vertices, width, height) }
+    Grid {
+        width, height, columns, size: cell, chunks
+        ridges: find_ridges(vertices, width, height), lattice: read_lattice(vertices, width, height)
+    }
 }
 
 /// Target maximum edge length in pixels. Beyond the primary grid, SHAPE_SHARE
@@ -171,20 +175,36 @@ priv fn morph_to(a: Vertex, b: Vertex, t: f32) -> Vertex {
     }
 }
 
+// The grid vertices that place a vertex on the rim of a chunk, and how far it
+// has moved from the first to the second.
+@derive(Copy)
+priv struct Rim {
+    priv x: u64
+    priv z: u64
+    priv to_x: u64
+    priv to_z: u64
+    priv t: f32
+}
+
 // Corners stay fixed, including partial cells on the last row or column.
-priv fn boundary(vertices: [Vertex], width: u64, c: Chunk, seam: Seam, x: u64, z: u64) -> Vertex {
+priv fn rim_at(c: Chunk, seam: Seam, x: u64, z: u64) -> Rim {
     let column = x == c.x || x == c.end_x
-    if column && (z == c.z || z == c.end_z) { return vertices[z * width + x] }
+    if column && (z == c.z || z == c.end_z) { return Rim { x, z, to_x: x, to_z: z, t: 0.0 } }
     let level = if column {
         if x == c.x { seam.west } else { seam.east }
     } else {
         if z == c.z { seam.north } else { seam.south }
     }
     let axis = if column { z } else { x }
-    let stride = if column { width } else { 1u64 }
-    let k = z * width + x - (axis & (level.step - 1)) * stride
-    if level.morph == 0.0 || axis & level.step == 0 { return vertices[k] }
-    morph_to(vertices[k], vertices[k - level.step * stride], level.morph)
+    let kept = axis - (axis & (level.step - 1))
+    let (t, to) = if axis & level.step == 0 { (0.0f32, kept) } else { (level.morph, kept - level.step) }
+    if column { Rim { x, z: kept, to_x: x, to_z: to, t } } else { Rim { x: kept, z, to_x: to, to_z: z, t } }
+}
+
+priv fn boundary(vertices: [Vertex], width: u64, c: Chunk, seam: Seam, x: u64, z: u64) -> Vertex {
+    let rim = rim_at(c, seam, x, z)
+    let a = vertices[rim.z * width + rim.x]
+    if rim.t == 0.0 { a } else { morph_to(a, vertices[rim.to_z * width + rim.to_x], rim.t) }
 }
 
 @inline
@@ -206,6 +226,10 @@ priv fn terrain_vertex(vertices: [Vertex], width: u64, c: Chunk, seam: Seam, x: 
 priv fn draw_chunk(mut r: Raster, vertices: [Vertex], g: Grid, index: u64, matrix: Mat4, mode: Mode) {
     let c = g.chunks[index]
     let seam = neighbors(g, index)
+    if !c.refine && mode != .Normals && !g.lattice.heights.is_empty() {
+        draw_lattice(mut r, g.lattice, c, seam, matrix)
+        return
+    }
     let sx = std.num.min(c.max_x, c.step)
     let sz = std.num.min(c.max_z, c.step)
     let cols = (c.end_x - c.x + sx - 1) / sx

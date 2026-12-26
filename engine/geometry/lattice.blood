@@ -1,0 +1,378 @@
+namespace basalt
+
+// Chunks have at most 33 vertices in a row. Whole vectors need the rest.
+priv const ROW: u64 = 40
+
+// Every row of a terrain grid shares its X coordinates and every column its Z
+// coordinates. Only the height differs, so a frame can read four bytes per
+// vertex instead of a whole Vertex. Empty if the vertices break this pattern
+// or carry colours of their own.
+priv struct Lattice {
+    priv xs: Vec<f32> = []
+    priv zs: Vec<f32> = []
+    priv us: Vec<f32> = []
+    priv vs: Vec<f32> = []
+    priv heights: Vec<f32> = []
+}
+
+priv fn read_lattice(vertices: [Vertex], width: u64, height: u64) -> Lattice {
+    let l = Lattice {}
+    for x in 0..width {
+        l.xs.push(vertices[x].position.x)
+        l.us.push(vertices[x].uv.x)
+    }
+    for z in 0..height {
+        l.zs.push(vertices[z * width].position.z)
+        l.vs.push(vertices[z * width].uv.y)
+    }
+    l.heights.reserve(vertices.len())
+    let white = v3(1.0, 1.0, 1.0)
+    for z in 0..height {
+        for x in 0..width {
+            let v = vertices[z * width + x]
+            if v.position.x != l.xs[x] || v.position.z != l.zs[z] || v.uv != v2(l.us[x], l.vs[z]) || v.color != white {
+                return Lattice {}
+            }
+            l.heights.push(v.position.y)
+        }
+    }
+    l
+}
+
+@derive(Copy)
+priv struct Site {
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+    priv z: f32 = 0.0
+    priv u: f32 = 0.0
+    priv v: f32 = 0.0
+}
+
+@inline
+priv fn slide(a: f32, b: f32, t: f32) -> f32 { if t >= 1.0 { b } else { a + (b - a) * t } }
+
+@inline
+priv fn Site.toward(a: Site, b: Site, t: f32) -> Site {
+    Site { x: slide(a.x, b.x, t), y: slide(a.y, b.y, t), z: slide(a.z, b.z, t), u: slide(a.u, b.u, t), v: slide(a.v, b.v, t) }
+}
+
+@inline
+priv fn site_at(l: Lattice, x: u64, z: u64) -> Site {
+    Site { x: l.xs[x], y: l.heights[z * l.xs.len() + x], z: l.zs[z], u: l.us[x], v: l.vs[z] }
+}
+
+priv fn rim_site(l: Lattice, c: Chunk, seam: Seam, x: u64, z: u64) -> Site {
+    let rim = rim_at(c, seam, x, z)
+    let a = site_at(l, rim.x, rim.z)
+    if rim.t == 0.0 { a } else { a.toward(site_at(l, rim.to_x, rim.to_z), rim.t) }
+}
+
+// The position and texture coordinates that terrain_vertex gives.
+priv fn terrain_site(l: Lattice, c: Chunk, seam: Seam, x: u64, z: u64) -> Site {
+    if x == c.x || x == c.end_x || z == c.z || z == c.end_z { return rim_site(l, c, seam, x, z) }
+    let a = site_at(l, x, z)
+    if c.morph == 0.0 || (x | z) & c.step == 0 { return a }
+    let i = if c.step < c.max_x { x & ~c.step } else { x }
+    let j = if c.step < c.max_z { z & ~c.step } else { z }
+    a.toward(if i == c.x || j == c.z { rim_site(l, c, seam, i, j) } else { site_at(l, i, j) }, c.morph)
+}
+
+priv struct SiteRow {
+    priv x: [f32; 40]
+    priv y: [f32; 40]
+    priv z: [f32; 40]
+    priv u: [f32; 40]
+    priv v: [f32; 40]
+}
+
+priv fn SiteRow.set(mut row: SiteRow, i: u64, s: Site) {
+    row.x[i] = s.x
+    row.y[i] = s.y
+    row.z[i] = s.z
+    row.u[i] = s.u
+    row.v[i] = s.v
+}
+
+// Screen positions of one row of vertices. Vertices outside the view keep
+// their outcode and an unused point.
+priv struct ScreenRow {
+    priv x: [i32; 40]
+    priv y: [i32; 40]
+    priv mask: [u32; 40]
+    priv first: u32 = 0
+    priv z: u64 = 0
+}
+
+@inline(always)
+priv fn wide_row(m: Vec4, x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8>) -> simd<f32, 8> {
+    wide(m.x) * x + wide(m.y) * y + wide(m.z) * z + wide(m.w)
+}
+
+// Transform and project a row, eight vertices at a time, with the arithmetic
+// of Mat4.apply, outcode and project.
+priv fn project_row(mut r: Raster, mut out: ScreenRow, row: SiteRow, count: u64, m: Mat4) {
+    out.first = r.points.len().to_u32()
+    r.points.reserve(count)
+    let one = wide(1.0)
+    let zero = wide(0.0)
+    let scale_x = wide(r.width.to_f32() * 128.0)
+    let scale_y = wide(r.height.to_f32() * 128.0)
+    let at: u64 = 0
+    while at < count {
+        let px = std.simd.f32x8.load_slice(row.x, at)
+        let py = std.simd.f32x8.load_slice(row.y, at)
+        let pz = std.simd.f32x8.load_slice(row.z, at)
+        let x = wide_row(m.a, px, py, pz)
+        let y = wide_row(m.b, px, py, pz)
+        let z = wide_row(m.c, px, py, pz)
+        let w = wide_row(m.d, px, py, pz)
+        let n = std.num.min(LANES, count - at)
+        let used = (1u32 << n.to_u32()) - 1
+        // A comparison with a NaN is false, so these also reject nonfinite points.
+        let back = zero - w
+        let inside = std.simd.boolx8.bitmask((x >= back) & (x <= w) & (y >= back) & (y <= w) & (z >= zero) & (z <= w)
+            & (w >= wide(std.f32.MIN_POSITIVE)) & (w < wide(std.f32.INFINITY)))
+        if inside & used != used {
+            let xs = lanes(x)
+            let ys = lanes(y)
+            let zs = lanes(z)
+            let ws = lanes(w)
+            for k in 0..n {
+                let code = outcode(v4(xs[k], ys[k], zs[k], ws[k]))
+                out.mask[at + k] = if code == 0 && ws[k] < std.f32.MIN_POSITIVE { 64 } else { code }
+            }
+        } else { for k in 0..LANES { out.mask[at + k] = 0 } }
+        let q = one / w
+        let sx = std.simd.f32x8.to_i32(std.simd.f32x8.clamp(one + x * q, 0.0, 2.0) * scale_x + wide(0.5))
+        let sy = std.simd.f32x8.to_i32(std.simd.f32x8.clamp(one - y * q, 0.0, 2.0) * scale_y + wide(0.5))
+        std.simd.i32x8.store_slice(sx, mut out.x, at)
+        std.simd.i32x8.store_slice(sy, mut out.y, at)
+        let qs = lanes(q)
+        let ds = if r.orthographic { lanes(wide(2.0) - z * q) } else { qs }
+        let us = lanes(std.simd.f32x8.load_slice(row.u, at) * q)
+        let vs = lanes(std.simd.f32x8.load_slice(row.v, at) * q)
+        for k in 0..n {
+            r.points.push(Projected {
+                x: out.x[at + k].to_i64(), y: out.y[at + k].to_i64(), q: qs[k], depth: ds[k]
+                color: v3(qs[k], qs[k], qs[k]), uv: v2(us[k], vs[k])
+            })
+        }
+        at += LANES
+    }
+}
+
+@derive(Copy)
+priv struct Corner {
+    priv x: u64
+    priv z: u64
+    priv index: u32
+    priv mask: u32
+}
+
+priv fn clip_corner(l: Lattice, c: Chunk, seam: Seam, at: Corner, matrix: Mat4) -> ClipVertex {
+    let s = terrain_site(l, c, seam, at.x, at.z)
+    ClipVertex { clip: matrix.apply(v4(s.x, s.y, s.z, 1.0)), color: v3(1.0, 1.0, 1.0), uv: v2(s.u, s.v) }
+}
+
+// Vertices outside the view are rare. Transform them again for the clipper.
+priv fn corner_face(mut r: Raster, l: Lattice, chunk: Chunk, seam: Seam, matrix: Mat4, a: Corner, b: Corner, c: Corner) {
+    let before = r.faces.len()
+    let mask = a.mask | b.mask | c.mask
+    if mask == 0 {
+        emit_face(mut r, a.index, b.index, c.index, true, true)
+    } else if a.mask & b.mask & c.mask == 0 {
+        emit_clipped(mut r, clip_corner(l, chunk, seam, a, matrix), clip_corner(l, chunk, seam, b, matrix),
+            clip_corner(l, chunk, seam, c, matrix), mask)
+    }
+    if r.faces.len() == before { r.stats.culled += 1 }
+    r.stats.visible += r.faces.len() - before
+}
+
+@inline(always)
+priv fn lesser(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.min(a, b) }
+
+@inline(always)
+priv fn greater(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.max(a, b) }
+
+// Setup of eight triangles that face the viewer.
+priv struct WideFace {
+    priv keep: u32
+    priv x0: simd<i32, 8>
+    priv y0: simd<i32, 8>
+    priv x1: simd<i32, 8>
+    priv y1: simd<i32, 8>
+    priv area: simd<i32, 8>
+}
+
+// Corner b and c are relative to corner a.
+@inline(always) @overflow(wrap)
+priv fn wide_face(ax: simd<i32, 8>, ay: simd<i32, 8>, bx: simd<i32, 8>, by: simd<i32, 8>, cx: simd<i32, 8>, cy: simd<i32, 8>) -> WideFace {
+    let zero = std.simd.i32x8.splat(0)
+    let eight = std.simd.i32x8.splat(8)
+    let area = bx * cy - by * cx
+    let below = std.simd.i32x8.splat((HALF_PIXEL - 1).to_i32())
+    let above = std.simd.i32x8.splat(HALF_PIXEL.to_i32())
+    let x0 = (ax + lesser(zero, lesser(bx, cx)) + below) >> eight
+    let y0 = (ay + lesser(zero, lesser(by, cy)) + below) >> eight
+    let x1 = (ax + greater(zero, greater(bx, cx)) + above) >> eight
+    let y1 = (ay + greater(zero, greater(by, cy)) + above) >> eight
+    WideFace { keep: std.simd.boolx8.bitmask((area < zero) & (x0 < x1) & (y0 < y1)), x0, y0, x1, y1, area }
+}
+
+priv struct FaceLanes {
+    priv x0: [i32; 8]
+    priv y0: [i32; 8]
+    priv x1: [i32; 8]
+    priv y1: [i32; 8]
+    priv inv_area: [f32; 8]
+}
+
+@inline(always)
+priv fn face_lanes(f: WideFace) -> FaceLanes {
+    FaceLanes {
+        x0: std.simd.i32x8.to_array(f.x0), y0: std.simd.i32x8.to_array(f.y0)
+        x1: std.simd.i32x8.to_array(f.x1), y1: std.simd.i32x8.to_array(f.y1)
+        inv_area: lanes(wide(1.0) / std.simd.f32x8.abs(std.simd.i32x8.to_f32(f.area)))
+    }
+}
+
+// The viewport flips Y, so a visible face swaps its last two corners.
+@inline(always)
+priv fn push_face(mut r: Raster, f: FaceLanes, k: u64, a: u32, b: u32, c: u32) {
+    r.faces.push(Face {
+        a, b: c, c: b, draw_ab: true, draw_ca: true, inv_area: f.inv_area[k]
+        x0: f.x0[k].to_u16(), y0: f.y0[k].to_u16(), x1: f.x1[k].to_u16(), y1: f.y1[k].to_u16()
+    })
+}
+
+// Try eight cells between two rows of vertices. Gives up if a vertex needs
+// clipping or a triangle is too large for 32-bit areas.
+@inline(always) @overflow(wrap)
+priv fn wide_cells(mut r: Raster, north: ScreenRow, south: ScreenRow, at: u64, count: u64) -> bool {
+    let n = std.num.min(LANES, count - at)
+    let outside: u32 = 0
+    for k in at..=at + n { outside |= north.mask[k] | south.mask[k] }
+    if outside != 0 || !r.cull_backfaces { return false }
+    let ax = std.simd.i32x8.load_slice(north.x, at)
+    let ay = std.simd.i32x8.load_slice(north.y, at)
+    let bx = std.simd.i32x8.load_slice(south.x, at) - ax
+    let by = std.simd.i32x8.load_slice(south.y, at) - ay
+    let cx = std.simd.i32x8.load_slice(south.x, at + 1) - ax
+    let cy = std.simd.i32x8.load_slice(south.y, at + 1) - ay
+    let dx = std.simd.i32x8.load_slice(north.x, at + 1) - ax
+    let dy = std.simd.i32x8.load_slice(north.y, at + 1) - ay
+    let used = (1u32 << n.to_u32()) - 1
+    let high = greater(greater(greater(bx, by), greater(cx, cy)), greater(dx, dy))
+    let low = lesser(lesser(lesser(bx, by), lesser(cx, cy)), lesser(dx, dy))
+    let fits = std.simd.boolx8.bitmask((high < std.simd.i32x8.splat(32768)) & (low > std.simd.i32x8.splat(-32768)))
+    if fits & used != used { return false }
+    let first = wide_face(ax, ay, bx, by, cx, cy)
+    let second = wide_face(ax, ay, cx, cy, dx, dy)
+    let left = first.keep & used
+    let right = second.keep & used
+    let kept = (left.popcount() + right.popcount()).to_u64()
+    r.stats.visible += kept
+    r.stats.culled += 2 * n - kept
+    if kept == 0 { return true }
+    let f = face_lanes(first)
+    let s = face_lanes(second)
+    let any = left | right
+    while any != 0 {
+        let k = any.trailing_zeros()
+        any &= any - 1
+        let i = at.to_u32() + k
+        let a = north.first + i
+        let b = south.first + i
+        if left >> k & 1 != 0 { push_face(mut r, f, k.to_u64() & 7, a, b, b + 1) }
+        if right >> k & 1 != 0 { push_face(mut r, s, k.to_u64() & 7, a, b + 1, a + 1) }
+    }
+    true
+}
+
+/// Draw a chunk without refined cells. Same faces as draw_chunk, in the same order.
+priv fn draw_lattice(mut r: Raster, l: Lattice, c: Chunk, seam: Seam, matrix: Mat4) {
+    let width = l.xs.len()
+    let sx = std.num.min(c.max_x, c.step)
+    let sz = std.num.min(c.max_z, c.step)
+    let cols = (c.end_x - c.x + sx - 1) / sx
+    let rows = (c.end_z - c.z + sz - 1) / sz
+    let moving = c.morph > 0.0
+    let slide_x = moving && c.step < c.max_x
+    let slide_z = moving && c.step < c.max_z
+    let blank = [0.0f32; 40]
+    // Inside a chunk a column keeps one X and U in every row.
+    let xs = blank
+    let us = blank
+    for i in 0..=cols {
+        let x = std.num.min(c.x + i * sx, c.end_x)
+        xs[i] = l.xs[x]
+        us[i] = l.us[x]
+        if slide_x && i & 1 == 1 && i < cols {
+            xs[i] = slide(xs[i], l.xs[x - c.step], c.morph)
+            us[i] = slide(us[i], l.us[x - c.step], c.morph)
+        }
+    }
+    let row = SiteRow { x: xs, y: blank, z: blank, u: us, v: blank }
+    let north = ScreenRow { x: [0i32; 40], y: [0i32; 40], mask: [0u32; 40] }
+    let south = ScreenRow { x: [0i32; 40], y: [0i32; 40], mask: [0u32; 40] }
+    for j in 0..=rows {
+        let z = std.num.min(c.z + j * sz, c.end_z)
+        south.z = z
+        // Vertices can follow the rim from one step inside it.
+        if j == 0 || j == rows || (moving && j == 1) {
+            for i in 0..=cols { row.set(i, terrain_site(l, c, seam, std.num.min(c.x + i * sx, c.end_x), z)) }
+        } else {
+            let from = z * width + c.x
+            let pz = l.zs[z]
+            let pv = l.vs[z]
+            let down = slide_z && j & 1 == 1
+            let to = if down { from - c.step * width } else { from }
+            if down {
+                pz = slide(pz, l.zs[z - c.step], c.morph)
+                pv = slide(pv, l.vs[z - c.step], c.morph)
+            }
+            row.x = xs
+            row.u = us
+            for k in 0..ROW {
+                row.z[k] = pz
+                row.v[k] = pv
+            }
+            let line = l.heights[from..from + c.end_x - c.x + 1]
+            if !moving {
+                if sx == 1 { for i in 1..cols { row.y[i] = line[i] } }
+                else { for i in 1..cols { row.y[i] = line[i * sx] } }
+            } else {
+                let other = l.heights[to..to + c.end_x - c.x + 1]
+                for i in 1..cols {
+                    let k = i * sx
+                    let target = if slide_x && i & 1 == 1 { k - c.step } else { k }
+                    row.y[i] = if down || target != k { slide(line[k], other[target], c.morph) } else { line[k] }
+                }
+                row.set(1, terrain_site(l, c, seam, std.num.min(c.x + sx, c.end_x), z))
+            }
+            row.set(0, rim_site(l, c, seam, c.x, z))
+            row.set(cols, rim_site(l, c, seam, c.end_x, z))
+        }
+        project_row(mut r, mut south, row, cols + 1, matrix)
+        if j > 0 {
+            let at: u64 = 0
+            while at < cols {
+                if !wide_cells(mut r, north, south, at, cols) {
+                    for i in at..std.num.min(at + LANES, cols) {
+                        let x = c.x + i * sx
+                        let east = std.num.min(x + sx, c.end_x)
+                        let k = i.to_u32()
+                        let nw = Corner { x, z: north.z, index: north.first + k, mask: north.mask[i] }
+                        let sw = Corner { x, z, index: south.first + k, mask: south.mask[i] }
+                        let se = Corner { x: east, z, index: south.first + k + 1, mask: south.mask[i + 1] }
+                        let ne = Corner { x: east, z: north.z, index: north.first + k + 1, mask: north.mask[i + 1] }
+                        corner_face(mut r, l, c, seam, matrix, nw, sw, se)
+                        corner_face(mut r, l, c, seam, matrix, nw, se, ne)
+                    }
+                }
+                at += LANES
+            }
+        }
+        std.mem.swap(mut north, mut south)
+    }
+}
