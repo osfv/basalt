@@ -86,11 +86,17 @@ priv fn wide_cell(x: simd<f32, 8>, period: i32) -> (simd<f32, 8>, simd<i32, 8>) 
     (whole, wide_bits(whole + wide(WHOLE)) & std.simd.i32x8.splat(period - 1))
 }
 
+// Small meshes at survey coordinates reach cells beyond 32 bits. Convert each
+// lane like the scalar shader, which wraps where a vector would saturate.
 @cold
 priv fn far_cell(x: simd<f32, 8>, period: i32) -> (simd<f32, 8>, simd<i32, 8>) {
-    let cut = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(x))
-    let whole = pick(cut > x, cut - wide(1.0), cut)
-    (whole, std.simd.f32x8.to_i32(whole) & std.simd.i32x8.splat(period - 1))
+    let whole = std.simd.f32x8.to_array(x)
+    let cell = [0i32; 8]
+    for i in 0..LANES {
+        whole[i] = whole[i].floor()
+        cell[i] = (whole[i].to_i64() & (period - 1).to_i64()).to_i32()
+    }
+    (std.simd.f32x8.from_array(whole), std.simd.i32x8.from_array(cell))
 }
 
 // Truncate numbers from 0 up to WHOLE_LIMIT.
