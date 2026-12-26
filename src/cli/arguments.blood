@@ -110,18 +110,18 @@ priv fn parse_size(s: str, name: str) -> (u64, u64) fails { basalt.Error } {
     (w, h)
 }
 
-priv fn parse_position(s: str, name: str) -> basalt.Vec3 fails { basalt.Error } {
+priv fn parse_position(s: str, name: str) -> basalt.WorldPoint fails { basalt.Error } {
     let xyz = s.split(",")
     if xyz.len() != 3 { fail invalid_arg("$name expects three coordinates, for example 0,850,4500.") }
-    let v = [0.0f32; 3]
+    let v = [0.0f64; 3]
     for i in 0..3u64 {
         let n = std.num.parse_f64(xyz[i].trim()) catch {
             std.Malformed { .. } => fail invalid_arg("Invalid $name coordinate '${xyz[i]}'."),
         }
         if !(n.abs() <= 1e9) { fail invalid_arg("Invalid $name coordinate '${xyz[i]}'.") }
-        v[i] = n.to_f32()
+        v[i] = n
     }
-    basalt.v3(v[0], v[1], v[2])
+    basalt.WorldPoint { x: v[0], y: v[1], z: v[2] }
 }
 
 priv fn bounded(value: f32, lo: f32, hi: f32, name: str) fails { basalt.Error } {

@@ -113,7 +113,7 @@ priv fn poll(handle: u64, mut session: Session, mut engine: basalt.Engine) -> bo
             WM_MOUSEWHEEL => {
                 if Win.focus() == handle {
                     wheel(mut session.nav, (msg.w >> 16).to_i16(), engine.extent)
-                    notify(mut session.hud, "Flight speed   ${decimal(session.nav.speed)} m/s")
+                    notify(mut session.hud, "Flight speed   ${decimal(session.nav.speed.to_f64())} m/s")
                 }
             }
             // Foreground WM_INPUT still belongs to DefWindowProc for cleanup.

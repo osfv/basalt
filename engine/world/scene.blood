@@ -29,6 +29,9 @@ pub struct Scene {
     pub home: Camera
     pub focus: Vec3
     pub extent: f32
+    /// Where the source file places the zero of the scene. Only distant meshes
+    /// have one. Add it to a position before showing it to a person.
+    pub origin: WorldPoint = WorldPoint {}
     priv clusters: Clusters
     // Water depth over the central grid. Empty without rivers or raised lakes.
     priv wet: Vec<f32>
@@ -233,8 +236,9 @@ pub fn mesh_scene(move mesh: Mesh, options: Settings) -> Scene fails { Error } {
         v.color = illuminate(albedo, v.normal, light, 1.0, 1.0)
     }
     let clusters = cluster_mesh(mesh, bounds)
+    let origin = mesh.origin
     let scene = Scene {
-        clusters, mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
+        origin, clusters, mesh, grid: Grid.empty(), bounds, sea: env.sea, light, water: false
         texture: Texture.empty(), home: Camera { position: Vec3 {} }, focus: bounds.center(), extent, wet: [], damp: [], relief: []
     }
     frame_import(mut scene)?

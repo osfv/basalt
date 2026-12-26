@@ -83,10 +83,10 @@ priv fn build_scene(a: Args, cfg: basalt.Settings) -> basalt.Scene needs { std.t
 
 priv fn camera_options(mut scene: basalt.Scene, a: Args) fails { basalt.Error } {
     let c = scene.home
-    if a.camera is .Some(pos) { c.position = parse_position(pos, "--camera")? }
+    if a.camera is .Some(pos) { c.position = scene.origin.local(parse_position(pos, "--camera")?) }
     if a.fov is .Some(fov) { c.fov = fov }
     if a.look_at is .Some(pos) {
-        let target = parse_position(pos, "--look-at")?
+        let target = scene.origin.local(parse_position(pos, "--look-at")?)
         if target == c.position { fail invalid_arg("--look-at must differ from the camera position.") }
         c = basalt.Camera.aim(c.position, target, c.fov)
         scene.focus = target

@@ -4,6 +4,7 @@ test "overlay values round once and omit negative zero" {
     assert decimal(10.98) == "11.0"
     assert decimal(-34.21) == "-34.2"
     assert decimal(-0.02) == "0.0"
+    assert decimal(5000001.3) == "5000001.3"
 }
 
 test "controls stack on tall clients and leave space for notices" {

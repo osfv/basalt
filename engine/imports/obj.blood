@@ -14,6 +14,7 @@ priv struct Corner {
 }
 
 priv struct Obj {
+    origin: basalt.WorldPoint
     positions: Vec<basalt.Vec3>
     normals: Vec<basalt.Vec3>
     uvs: Vec<basalt.Vec2>
@@ -25,11 +26,13 @@ priv struct Obj {
     indices: Vec<u32>
 }
 
-priv fn number(token: str) -> f32 fails { basalt.Error } {
+priv fn exact(token: str) -> f64 fails { basalt.Error } {
     let v = std.num.parse_f64(token) catch { _ => fail invalid("invalid vertex coordinate") }
     if !(v.abs() <= 100_000_000.0) { fail invalid("vertex coordinate is nonfinite or too large") }
-    v.to_f32()
+    v
 }
+
+priv fn number(token: str) -> f32 fails { basalt.Error } { exact(token)?.to_f32() }
 
 // Exporters store display colours. Lighting needs linear values.
 priv fn intensity(token: str) -> f32 fails { basalt.Error } {
@@ -140,7 +143,8 @@ priv fn obj_line(mut obj: Obj, line: view str) fails { basalt.Error } {
             // A position can carry a rational weight or an RGB colour.
             let extended = words[0] == "v" && (words.len() == 5 || words.len() == 7)
             if words.len() != 4 && !extended { fail invalid("expected three vertex coordinates") }
-            let point = basalt.v3(number(words[1])?, number(words[2])?, number(words[3])?)
+            let read = basalt.WorldPoint { x: exact(words[1])?, y: exact(words[2])?, z: exact(words[3])? }
+            let point = (if words[0] == "v" { obj.origin } else { basalt.WorldPoint {} }).local(read)
             if words[0] == "v" {
                 if obj.positions.len() > MAX_VERTICES { fail invalid("too many OBJ positions") }
                 obj.positions.push(point)
@@ -175,9 +179,41 @@ priv fn obj_line(mut obj: Obj, line: view str) fails { basalt.Error } {
     }
 }
 
+// Beyond this many times its own size from zero, a mesh loses surface detail
+// and then its shape to f32 rounding.
+priv const FAR_SIZES: f32 = 64.0
+
+// The centre of a distant mesh. Unused vertices do not count, since some
+// exporters leave one at zero.
+priv fn distant_center(obj: Obj) -> Option<basalt.WorldPoint> {
+    if obj.positions.len() < 2 { return .None }
+    let bounds = basalt.Aabb.point(obj.positions[if obj.corners.is_empty() { 1 } else { obj.corners[0].position }])
+    if obj.corners.is_empty() { for i in 1..obj.positions.len() { bounds.grow(obj.positions[i]) } }
+    for v in obj.corners { bounds.grow(obj.positions[v.position]) }
+    let c = bounds.center()
+    let size = bounds.hi.sub(bounds.lo)
+    let reach = c.x.abs().max(c.y.abs()).max(c.z.abs())
+    if reach <= FAR_SIZES * size.x.max(size.y).max(size.z) { return .None }
+    .Some(basalt.WorldPoint {}.world(c))
+}
+
+// Read a distant mesh again around its own centre. Normals, degenerate faces
+// and polygon diagonals then also come from the precise positions.
 priv fn obj_mesh(text: str) -> basalt.Mesh fails { basalt.Error } {
+    let obj = read_obj(text, basalt.WorldPoint {})?
+    if distant_center(obj) is .Some(center) { obj = read_obj(text, center)? }
+    if obj.indices.is_empty() { fail invalid("OBJ has no non-degenerate triangles") }
+    let vertices = Vec.with_capacity<basalt.Vertex>(obj.corners.len())
+    for v in obj.corners {
+        let normal = if v.normal == 0 { obj.generated[v.position].normalize() } else { obj.normals[v.normal] }
+        vertices.push(basalt.Vertex { position: obj.positions[v.position], normal, uv: obj.uvs[v.uv], color: obj.colors[v.position] })
+    }
+    basalt.Mesh { vertices, indices: obj.indices, painted: obj.painted, origin: obj.origin }
+}
+
+priv fn read_obj(text: str, origin: basalt.WorldPoint) -> Obj fails { basalt.Error } {
     let obj = Obj {
-        positions: [basalt.Vec3 {}], normals: [basalt.Vec3 {}], uvs: [basalt.Vec2 {}],
+        origin, positions: [basalt.Vec3 {}], normals: [basalt.Vec3 {}], uvs: [basalt.Vec2 {}],
         generated: [basalt.Vec3 {}], colors: [basalt.Vec3 {}], corners: [], lookup: std.BTreeMap.new(), indices: [],
     }
     let at: u64 = 0
@@ -192,16 +228,11 @@ priv fn obj_mesh(text: str) -> basalt.Mesh fails { basalt.Error } {
         at = end + 1
         row += 1
     }
-    if obj.indices.is_empty() { fail invalid("OBJ has no non-degenerate triangles") }
-    let vertices = Vec.with_capacity<basalt.Vertex>(obj.corners.len())
-    for v in obj.corners {
-        let normal = if v.normal == 0 { obj.generated[v.position].normalize() } else { obj.normals[v.normal] }
-        vertices.push(basalt.Vertex { position: obj.positions[v.position], normal, uv: obj.uvs[v.uv], color: obj.colors[v.position] })
-    }
-    basalt.Mesh { vertices, indices: obj.indices, painted: obj.painted }
+    obj
 }
 
-/// Load a polygonal OBJ in its own coordinate system. Talus exports X east,
+/// Load a polygonal OBJ in its own coordinate system. A mesh far from zero
+/// keeps its positions relative to its centre, stored as the origin. Talus exports X east,
 /// Y up and Z south in meters. Each UV or normal seam gets distinct vertices.
 pub fn load_mesh(path: str, opts: Options) -> basalt.Mesh needs { std.sys.Fs } fails { basalt.Error } {
     if opts.width != 0 || opts.height != 0 || !opts.metadata.is_empty() || opts.offset.is_some()

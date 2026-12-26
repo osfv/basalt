@@ -25,6 +25,15 @@ pub struct Vec4 {
     pub w: f32 = 0.0
 }
 
+/// A point in the coordinates of the source file. At survey distances an f32
+/// moves in steps of half a metre, so these stay in f64.
+@derive(Copy, Eq)
+pub struct WorldPoint {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+}
+
 /// Absolute elevations in metres. Rows increase towards +Z, columns towards +X.
 pub struct Heightfield {
     pub width: u64
@@ -58,6 +67,8 @@ pub struct Mesh {
     pub indices: Vec<u32>
     /// Use the linear vertex colours as they are, without the ground materials.
     pub painted: bool = false
+    /// Where the source file places the zero of the vertex positions.
+    pub origin: WorldPoint = WorldPoint {}
 }
 
 @derive(Copy, Eq)

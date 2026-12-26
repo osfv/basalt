@@ -42,7 +42,7 @@ priv fn sample(mut hud: Hud, elapsed: f32) {
     }
 }
 
-priv fn decimal(value: f32) -> str {
+priv fn decimal(value: f64) -> str {
     let n = (value.abs() * 10.0).round().to_u64()
     let sign = if value < 0.0 && n > 0 { "-" } else { "" }
     "$sign${n / 10}.${n % 10}"
@@ -136,7 +136,7 @@ priv fn statistics(dc: u64, scale: f32, hud: Hud, nav: Navigation, engine: basal
     let p = panel(dc, scale, px(16, scale), 314, 340)?
     put(p, 16, 12, "Performance", INK)?
     put(p, 134, 12, mode_name(engine.mode), ACTIVE)?
-    let timing = if hud.ms > 0.0 { "${decimal(1000.0 / hud.ms)} fps     ${decimal(hud.ms)} ms" } else { "Measuring" }
+    let timing = if hud.ms > 0.0 { "${decimal(1000.0 / hud.ms.to_f64())} fps     ${decimal(hud.ms.to_f64())} ms" } else { "Measuring" }
     field(p, 44, "Frame", timing)?
     field(p, 65, "Resolution", "${engine.frame.width} x ${engine.frame.height}")?
     field(p, 86, "Visible triangles", "${engine.stats.visible}")?
@@ -150,14 +150,14 @@ priv fn statistics(dc: u64, scale: f32, hud: Hud, nav: Navigation, engine: basal
     }
     let rss = if hud.memory is .Some(bytes) { "${bytes / 1048576} MiB" } else { "Unavailable" }
     field(p, 170, "Working set", rss)?
-    let eye = engine.camera.position
+    let eye = engine.scene.origin.world(engine.camera.position)
     put(p, 16, 202, "Camera", INK)?
     put(p, 134, 202, rig_name(nav.rig), ACTIVE)?
     field(p, 225, "X", decimal(eye.x))?
     field(p, 246, "Y", decimal(eye.y))?
     field(p, 267, "Z", decimal(eye.z))?
-    field(p, 288, "Vertical FOV", "${decimal(engine.camera.fov)} deg")?
-    field(p, 309, "Flight speed", "${decimal(nav.speed)} m/s")?
+    field(p, 288, "Vertical FOV", "${decimal(engine.camera.fov.to_f64())} deg")?
+    field(p, 309, "Flight speed", "${decimal(nav.speed.to_f64())} m/s")?
 }
 
 priv fn binding(p: Panel, row: i32, key: str, action: str) needs { Win, Gdi } fails { basalt.Error } {

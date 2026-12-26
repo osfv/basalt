@@ -1,5 +1,15 @@
 namespace basalt
 
+/// Express a point relative to this origin.
+pub fn WorldPoint.local(origin: WorldPoint, p: WorldPoint) -> Vec3 {
+    v3((p.x - origin.x).to_f32(), (p.y - origin.y).to_f32(), (p.z - origin.z).to_f32())
+}
+
+/// Turn a position relative to this origin back into source coordinates.
+pub fn WorldPoint.world(origin: WorldPoint, p: Vec3) -> WorldPoint {
+    WorldPoint { x: origin.x + p.x.to_f64(), y: origin.y + p.y.to_f64(), z: origin.z + p.z.to_f64() }
+}
+
 /// Validate once at the asset boundary so draw calls can reuse the same indexed mesh.
 pub fn Mesh.validate(m: Mesh) -> Aabb fails { Error } {
     if m.vertices.is_empty() || m.indices.is_empty() || m.indices.len() % 3 != 0 {
@@ -19,13 +29,14 @@ pub fn Mesh.validate(m: Mesh) -> Aabb fails { Error } {
 }
 
 /// Bake a model-to-world transform into a static mesh, preserving non-uniformly scaled normals.
+/// The transform applies to source coordinates and the result has its origin at zero.
 pub fn Mesh.transformed(m: Mesh, model: Mat4) -> Mesh fails { Error } {
     let .Some(n) = model.linear().normal_matrix() else {
         fail Error { message: "A singular transform has no normal matrix." }
     }
     let result = Mesh { vertices: Vec.with_capacity<Vertex>(m.vertices.len()), indices: m.indices.clone(), painted: m.painted }
     for v in m.vertices {
-        let p = model.apply(v.position.extend(1.0))
+        let p = model.apply(WorldPoint {}.local(m.origin.world(v.position)).extend(1.0))
         if !p.finite() || p.w != 1.0 { fail Error { message: "Model transform must be affine and finite." } }
         result.vertices.push(Vertex { position: p.xyz(), normal: n.apply(v.normal).normalize(), ..v })
     }

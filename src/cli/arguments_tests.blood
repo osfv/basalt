@@ -6,7 +6,7 @@ test "native argument parser accepts negative values, paths and named options" {
     assert a.offset == .Some(-500.0)
     assert a.output == .Some("hill.png")
     assert read_settings(a)?.time == .Dusk
-    assert parse_position(a.camera ?? "", "--camera")? == basalt.v3(-1.0, 2.0, 3.0)
+    assert parse_position(a.camera ?? "", "--camera")? == basalt.WorldPoint { x: -1.0, y: 2.0, z: 3.0 }
 }
 
 test "invalid numeric and categorical options fail" {
