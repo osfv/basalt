@@ -10,8 +10,9 @@
   give the same terrain for the same seed.
 - Encode exported frame sequences in parallel. This uses about 100 MB more
   memory below 4K.
-- Fix bright and dark patches on small meshes placed far from the origin, such
-  as those in survey coordinates.
+- Keep the shape and surface detail of OBJ meshes in survey coordinates, however
+  far they lie from the origin. Small ones used to turn blocky, with bright and
+  dark patches.
 
 ## 1.2.0
 

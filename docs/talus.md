@@ -22,6 +22,8 @@ By default, `mountains.png` reads `mountains.json`. The browser's `stem_65.r16` 
 
 Columns increase east along +X. Rows increase south along +Z. Elevation increases along +Y. The mesh loader preserves OBJ winding and splits vertices at UV and normal seams. For corners without normals, it averages the incident face normals weighted by face area. Vertex colours are read as sRGB values from 0 to 1 and replace the procedural ground materials.
 
+Meshes in survey coordinates keep their shape and detail at any distance. When a mesh lies more than 64 times its own size from zero, Basalt stores its vertices relative to its centre. `--camera`, `--look-at` and the position in the viewer still use the coordinates in the file.
+
 An imported tile stops at its measured edges. You may see its outline from above or when looking across a narrow grid. Fly closer or narrow the field of view to fill the frame. Only generated terrain extends into procedural mountains beyond the grid.
 
 ## Horizontal and vertical scale

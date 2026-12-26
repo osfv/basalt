@@ -38,7 +38,7 @@ retain their native sample count at every quality level.
 | `--adaptive` | Target 30 FPS during interactive movement. The [viewer](controls.md) restores full size at rest. |
 | `--mode NAME` | `shaded`, `wireframe`, `normals`, `depth` or `elevation`. Diagnostic modes show terrain beneath the water. |
 | `--fov DEG` | Vertical field of view from 10° to 120°. |
-| `--camera 'X,Y,Z'` | Eye position in metres. +Y is up. Grids are centred on the horizontal origin. |
+| `--camera 'X,Y,Z'` | Eye position in metres. +Y is up. Grids are centred on the horizontal origin. Meshes use the coordinates in the file. |
 | `--look-at 'X,Y,Z'` | Aim at a world point. The point must differ from the eye. |
 | `--yaw DEG` | Heading clockwise from north (−Z), from −360° to 360°. |
 | `--pitch DEG` | Tilt up or down from the horizon, from −90° to 90°. |

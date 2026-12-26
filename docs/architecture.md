@@ -79,7 +79,9 @@ The sweep uses actual distances, including the widening outer cells.
 Material colour, Lambertian light and ambient sky light are baked into a
 linear texture. A small input grid gets extra material samples between
 vertices. Moving the camera does not repeat this work. OBJ scenes instead
-use vertex shading and retain their supplied positions and winding.
+use vertex shading and retain their supplied positions and winding. The
+[importer](../engine/imports/obj.blood) moves a distant mesh to its own centre
+before rounding to f32 and records the shift in `Scene.origin`.
 
 ## Render a frame
 
