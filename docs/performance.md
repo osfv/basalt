@@ -89,6 +89,8 @@ selection, transformation, clipping and binning. Reflection includes the
 second view's geometry and rasterization. Resolve includes sky, water,
 surface detail, atmospheric effects and conversion to display RGB. Totals
 can differ slightly from the frame mean due to the camera update and rounding.
+Later versions draw the reflection alongside the main view, so its time
+overlaps geometry and rasterization and the stages add up to more than a frame.
 
 | Scene · quality · resolution | Reflection | Geometry | Rasterization | Resolve |
 | --- | ---: | ---: | ---: | ---: |
@@ -130,7 +132,7 @@ builds used different terrain and shading from 1.0. Use the final serial
 comparison above to isolate the current cost of parallelism.
 
 [Spatial culling and shared edges](architecture.md#render-a-frame) limit
-the geometry. Workers prepare batches, rasterize exclusive 8 to 24-row strips
+the geometry. Workers prepare batches, rasterize exclusive strips of 8 or 12 rows
 and resolve disjoint rows. The renderer reuses geometry storage, depth,
 colour and bin buffers. The reflection image uses fewer pixels while
 retaining the same geometry at the waterline. Chunks hidden behind nearer

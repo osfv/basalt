@@ -83,10 +83,11 @@ use vertex shading and retain their supplied positions and winding.
 
 ## Render a frame
 
-In shaded views with visible water, the main camera selects the geometry
-once. Basalt runs steps 2 and 3 first for a lower-resolution
-[reflected camera](../engine/world/reflection.blood), then for the main
-camera. Both passes see the same shoreline, but chunks entirely above the
+In shaded views with visible water, Basalt runs steps 1 to 3 for the main
+camera and a lower-resolution [reflected camera](../engine/world/reflection.blood)
+at the same time. Each view owns its detail levels, geometry and depth, and
+workers that finish one help with the other. The serial path draws them in
+turn. Both passes see the same shoreline, but chunks entirely above the
 water use larger triangles in the smaller image. An oblique clip plane keeps
 only geometry on the viewer's side of the water plane. From above this
 reflects mountains, and from below it reflects the lakebed.
@@ -139,10 +140,10 @@ reflects mountains, and from below it reflects the lakebed.
    reflections, so very thin features can be missed.
 5. **Resolve.** Average supersamples in linear light. A table combines the
    filmic curve with sRGB conversion. Diagnostic views bypass the filmic
-   curve. Blocks of eight pixels that hold only land, sky or water take a
+   curve. Blocks of eight samples take a
    [vector path](../engine/world/wide.blood) with the same arithmetic as the
-   scalar shader. Mixed blocks, supersampled frames and underwater views use
-   the scalar one. [PNG encoding](../engine/image/png.blood) writes RGB8 scanlines
+   scalar shader. Underwater views and the last few samples of an uneven row
+   use the scalar one. [PNG encoding](../engine/image/png.blood) writes RGB8 scanlines
    with the Sub filter, zlib compression and chunk CRCs.
 
 ### Parallel ownership
@@ -150,7 +151,7 @@ reflects mountains, and from below it reflects the lakebed.
 After detail selection, each geometry task reads immutable vertices and
 owns its transformed points, faces and tile lists. Tasks visit contiguous
 ranges of a near-to-far chunk order, or of the fixed cluster order for a mesh. A prefix sum groups face IDs by
-strips of 8 to 24 rows, depending on the image height. Extremely tall or heavily overlapping faces can exceed the
+strips of 8 or 12 rows, depending on the image height. Extremely tall or heavily overlapping faces can exceed the
 reference budget. In that case the strip scans the batch's ordered faces.
 
 Each raster task borrows a disjoint mutable strip of the sample array and
