@@ -12,15 +12,28 @@ priv fn column_depth(scene: Scene, p: Vec3, ray_depth: f32) -> f32 {
     depth.lerp(ray_depth.min(0.04 * scene.extent), ramp(0.0, 0.02 * scene.extent, d))
 }
 
+// Bilinear height at a position in cells, as in bed_at.
+@inline
+priv fn relief_at(relief: [f32], width: u64, u: f32, v: f32) -> f32 {
+    let i = std.num.min(u.to_u64(), width - 2)
+    let j = std.num.min(v.to_u64(), relief.len() / width - 2)
+    let a = j * width + i
+    let dx = u - i.to_f32()
+    mix(mix(relief[a], relief[a + 1], dx), mix(relief[a + width], relief[a + width + 1], dx), v - j.to_f32())
+}
+
 // March over the static height grid in world space. A reflected mountain
 // can be behind the viewer or outside its frustum. Refine the first crossing
 // before looking up irradiance and applying haze along the reflected segment.
+// The march reads the packed heights, since each vertex fills most of a cache line.
 priv fn reflect_ground(scene: Scene, v: View, p: Vec3, ray: Vec3) -> Option<Vec3> {
     let b = scene.bounds
     if p.x < b.lo.x || p.x > b.hi.x || p.z < b.lo.z || p.z > b.hi.z { return .None }
     let margin = scene.grid.border
     let stride = scene.grid.width
-    let last_x = (stride - 2 * margin - 1).to_f32()
+    let cells = stride - 2 * margin
+    let relief: [f32] = scene.relief
+    let last_x = (cells - 1).to_f32()
     let last_z = (scene.grid.height - 2 * margin - 1).to_f32()
     let sx = last_x / (b.hi.x - b.lo.x)
     let sz = last_z / (b.hi.z - b.lo.z)
@@ -37,11 +50,10 @@ priv fn reflect_ground(scene: Scene, v: View, p: Vec3, ray: Vec3) -> Option<Vec3
         let w = z + d * dz
         let y = p.y + d * dy
         if u < 0.0 || u > last_x || w < 0.0 || w > last_z || y > b.hi.y { return .None }
-        let i = (margin + (w + 0.5).to_u64()) * stride + margin + (u + 0.5).to_u64()
-        if scene.mesh.vertices[i].position.y > y {
+        if relief[(w + 0.5).to_u64() * cells + (u + 0.5).to_u64()] > y {
             for _j in 0..4u64 {
                 let mid = 0.5 * (lo + d)
-                if bed_at(scene, x + dx * mid, z + dz * mid, false) >= p.y + mid * dy {
+                if relief_at(relief, cells, x + dx * mid, z + dz * mid) >= p.y + mid * dy {
                     d = mid
                 } else { lo = mid }
             }
