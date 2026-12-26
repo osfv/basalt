@@ -48,8 +48,9 @@ priv fn edge_lanes(e: Edge) -> simd<i32, 8> {
 }
 
 // Most terrain triangles span a few pixels. Test eight at once and visit
-// only the covered ones, in the same order as the loop in raster_face.
-@overflow(wrap)
+// only the covered ones, in the same order as the loop in raster_large.
+// Inlined into the loop over faces, where a call costs as much as a few pixels.
+@inline(always) @overflow(wrap)
 priv fn raster_small(
     mut samples: [Sample], stride: u64, first: u64, face: Face, a: Projected, b: Projected, c: Projected,
     ea: Edge, eb: Edge, ec: Edge, texture: Texture,
@@ -110,7 +111,7 @@ priv fn raster_small(
 
 // All pixel offsets and edge increments are bounded by the clipped viewport.
 // The depth test precedes the reciprocal, texture fetch and color interpolation.
-@overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn raster_face(mut samples: [Sample], stride: u64, y_base: u64, face: Face, points: [Projected], texture: Texture, wire: bool) {
     let a = points[face.a.to_u64()]
     let b = points[face.b.to_u64()]
@@ -123,12 +124,23 @@ priv fn raster_face(mut samples: [Sample], stride: u64, y_base: u64, face: Face,
     let row = (face.y0.to_u64() - y_base) * stride
     if !wire && small(ab) && small(bc) && small(ca) {
         raster_small(mut samples, stride, row, face, a, b, c, bc, ca, ab, texture)
-        return
-    }
+    } else { raster_large(mut samples, stride, row, face, a, b, c, bc, ca, ab, texture, wire) }
+}
+
+// Wireframes and faces with an edge too long for the 32-bit lanes.
+@inline(never) @overflow(wrap)
+priv fn raster_large(
+    mut samples: [Sample], stride: u64, first: u64, face: Face, a: Projected, b: Projected, c: Projected,
+    bc: Edge, ca: Edge, ab: Edge, texture: Texture, wire: bool,
+) {
+    let row = first
+    let ra = bc.value
+    let rb = ca.value
+    let rc = ab.value
     for py in face.y0..face.y1 {
-        let ea = bc.value
-        let eb = ca.value
-        let ec = ab.value
+        let ea = ra
+        let eb = rb
+        let ec = rc
         for px in face.x0..face.x1 {
             if ((ea + bc.bias) | (eb + ca.bias) | (ec + ab.bias)) >= 0 {
                 let i = row + px.to_u64()
@@ -151,9 +163,9 @@ priv fn raster_face(mut samples: [Sample], stride: u64, y_base: u64, face: Face,
             ec += ab.step_x
         }
         row += stride
-        bc.value += bc.step_y
-        ca.value += ca.step_y
-        ab.value += ab.step_y
+        ra += bc.step_y
+        rb += ca.step_y
+        rc += ab.step_y
     }
 }
 
