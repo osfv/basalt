@@ -175,6 +175,11 @@ pub fn Raster.draw(mut r: Raster, texture: Texture, wire: bool) {
     for face in r.faces { raster_face(mut pixels, r.width, 0, face, r.points, texture, wire) }
 }
 
+// Tile that holds a row, without a division. Exact for every row below 2^17,
+// and no more than 24 rows share a tile.
+@inline(always)
+priv fn tile_of(y: u16, inverse: u64) -> u64 { (y.to_u64() * inverse) >> 20 }
+
 // Each bin owns a horizontal tile spanning the stride. Preserve face order in
 // each bin for equal-depth ties. Adjacent workers can only borrow disjoint rows.
 priv fn bin_faces(mut r: Raster) {
@@ -185,10 +190,11 @@ priv fn bin_faces(mut r: Raster) {
     // require hundreds of IDs per face. Scan those batches in submission order.
     let budget = std.num.min(16_777_216u64, 1024 + 8 * faces.len())
     let rows = tile_rows(r.height)
+    let inverse = ((1u64 << 20) + rows - 1) / rows
     let count: u64 = 0
     for f in faces {
-        let first = f.y0.to_u64() / rows
-        let last = (f.y1.to_u64() - 1) / rows
+        let first = tile_of(f.y0, inverse)
+        let last = tile_of(f.y1 - 1, inverse)
         count += last + 1 - first
         if count > budget {
             r.bins.scan = true
@@ -206,8 +212,8 @@ priv fn bin_faces(mut r: Raster) {
     let i = faces.len()
     while i != 0 {
         i -= 1
-        let first = faces[i].y0.to_u64() / rows
-        let last = (faces[i].y1.to_u64() - 1) / rows
+        let first = tile_of(faces[i].y0, inverse)
+        let last = tile_of(faces[i].y1 - 1, inverse)
         for j in first..=last {
             offsets[j] -= 1
             r.bins.ids[offsets[j]] = i.to_u32()
