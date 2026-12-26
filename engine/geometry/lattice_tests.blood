@@ -1,0 +1,74 @@
+namespace basalt
+
+priv fn hilly_vertices(w: u64, h: u64) -> Vec<Vertex> {
+    let verts = patch_vertices(w, h)
+    for v in mut verts {
+        let p = v.position
+        v.position = v3(p.x * 1.3 - 40.0, p.y * 3.1 + 0.1 * p.x, p.z * 0.9 - 30.0)
+        v.uv = v2((p.x + 0.5) / w.to_f32(), (p.z + 0.5) / h.to_f32())
+    }
+    verts
+}
+
+priv fn same_point(a: Projected, b: Projected) -> bool {
+    a.x == b.x && a.y == b.y && a.q == b.q && a.depth == b.depth && a.color == b.color && a.uv == b.uv
+}
+
+test "compact heights give the same faces as whole vertices at every level" {
+    let verts = hilly_vertices(92, 63)
+    let g = Grid.new(verts, 92, 63, 1.0)
+    let plain = Grid.new(verts, 92, 63, 1.0)
+    assert !g.lattice.heights.is_empty()
+    plain.lattice = Lattice {}
+    let a = Raster.new(273, 186)
+    let b = Raster.new(273, 186)
+    let clipped = false
+    for i in 0..60u64 {
+        for j in 0..g.chunks.len() {
+            let step = 1u64 << ((i + j) % 5)
+            let morph = if i % 2 == 1 && step < 16 { ((i * 3 + j) % 8).to_f32() / 7.0 } else { 0.0 }
+            let max_x: u64 = if i % 3 == 0 { 1 } else { 16 }
+            let max_z: u64 = if i % 5 == 0 { 1 } else { 16 }
+            for c in [0u64, 1] {
+                let chunk = if c == 0 { g.chunks[j] } else { plain.chunks[j] }
+                chunk.step = step
+                chunk.morph = morph
+                chunk.max_x = max_x
+                chunk.max_z = max_z
+                if c == 0 { g.chunks[j] = chunk } else { plain.chunks[j] = chunk }
+            }
+        }
+        let camera = Camera { position: v3(-20.0 + i.to_f32(), 24.0, 10.0), yaw: i.to_f32() * 0.4, pitch: -0.5, fov: 70.0 }
+        let m = perspective(70.0, 273.0 / 186.0, 0.1, 200.0).mul(camera.view_matrix())
+        a.cull_backfaces = i % 7 != 0
+        b.cull_backfaces = a.cull_backfaces
+        a.begin()
+        b.begin()
+        submit_grid(mut a, verts, g, m, .Shaded)
+        submit_grid(mut b, verts, plain, m, .Shaded)
+        assert a.stats.visible == b.stats.visible && a.stats.culled == b.stats.culled && a.faces.len() == b.faces.len()
+        for k in 0..a.faces.len() {
+            let f = a.faces[k]
+            let s = b.faces[k]
+            assert same_point(a.points[f.a.to_u64()], b.points[s.a.to_u64()])
+            assert same_point(a.points[f.b.to_u64()], b.points[s.b.to_u64()])
+            assert same_point(a.points[f.c.to_u64()], b.points[s.c.to_u64()])
+            assert f.x0 == s.x0 && f.y0 == s.y0 && f.x1 == s.x1 && f.y1 == s.y1 && f.inv_area == s.inv_area
+            assert f.draw_ab == s.draw_ab && f.draw_ca == s.draw_ca
+            if !f.draw_ab || !f.draw_ca { clipped = true }
+        }
+    }
+    assert clipped
+}
+
+test "only regular white grids store compact heights" {
+    let verts = hilly_vertices(12, 9)
+    let change = [0u64, 1, 2]
+    for k in change {
+        let v = verts.clone()
+        if k == 0 { v[40].position.x += 0.25 }
+        if k == 1 { v[40].uv.y += 0.25 }
+        if k == 2 { v[40].color.y = 0.5 }
+        assert Grid.new(v, 12, 9, 1.0).lattice.heights.is_empty()
+    }
+}
