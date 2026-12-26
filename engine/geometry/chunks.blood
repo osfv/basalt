@@ -264,17 +264,22 @@ priv fn submit_grid(mut r: Raster, vertices: [Vertex], g: Grid, matrix: Mat4, mo
 // Walk the dominant viewing axis from near to far. The perspective matrix's
 // last row points along the view direction. An orthographic matrix has no
 // horizontal terms there and keeps the original row-major ordering.
+@inline
+priv fn nth_chunk(g: Grid, matrix: Mat4, order: u64) -> u64 {
+    let rows = g.chunks.len() / g.columns
+    let along_x = matrix.d.x.abs() > matrix.d.z.abs()
+    let col = if along_x { order / rows } else { order % g.columns }
+    let row = if along_x { order % rows } else { order / g.columns }
+    let x = if matrix.d.x < 0.0 { g.columns - 1 - col } else { col }
+    let z = if matrix.d.z < 0.0 { rows - 1 - row } else { row }
+    z * g.columns + x
+}
+
 priv fn submit_range(mut r: Raster, vertices: [Vertex], g: Grid, matrix: Mat4, mode: Mode, lo: u64, hi: u64) {
     if lo == hi { return }
     let frustum = Frustum.from_matrix(matrix)
-    let rows = g.chunks.len() / g.columns
-    let along_x = matrix.d.x.abs() > matrix.d.z.abs()
     for order in lo..hi {
-        let col = if along_x { order / rows } else { order % g.columns }
-        let row = if along_x { order % rows } else { order / g.columns }
-        let x = if matrix.d.x < 0.0 { g.columns - 1 - col } else { col }
-        let z = if matrix.d.z < 0.0 { rows - 1 - row } else { row }
-        let i = z * g.columns + x
+        let i = nth_chunk(g, matrix, order)
         let c = g.chunks[i]
         if !c.hidden && frustum.intersects(c.bounds) {
             draw_chunk(mut r, vertices, g, i, matrix, mode)
@@ -303,18 +308,47 @@ priv fn focal_length(height: u64, camera: Camera) -> f32 {
     height.to_f32() * 0.5 / (camera.fov * (std.f32.PI / 360.0)).tan()
 }
 
+// Noise makes a refined patch far slower than the vertices it replaces.
+priv const REFINED_COST: u64 = 3000
+
+// Cut the drawing order into consecutive ranges of similar cost. Equal numbers
+// of chunks would leave most of the work to the few ranges in the foreground.
+priv fn share_chunks(mut splits: [u64; 49], g: Grid, matrix: Mat4, count: u64)
+    requires count > 0 && count <= 48
+{
+    let frustum = Frustum.from_matrix(matrix)
+    let sums = Vec.with_capacity<u64>(g.chunks.len())
+    let total: u64 = 0
+    for order in 0..g.chunks.len() {
+        let c = g.chunks[nth_chunk(g, matrix, order)]
+        if !c.hidden && frustum.intersects(c.bounds) {
+            let sx = std.num.min(c.max_x, c.step)
+            let sz = std.num.min(c.max_z, c.step)
+            total += ((c.end_x - c.x) / sx + 2) * ((c.end_z - c.z) / sz + 2)
+            if c.refine { total += REFINED_COST }
+        }
+        sums.push(total)
+    }
+    let at: u64 = 0
+    for k in 1..count {
+        while at < sums.len() && sums[at] * count <= total * k { at += 1 }
+        splits[k] = at
+    }
+    splits[count] = g.chunks.len()
+}
+
 // Each task owns its projected vertices, clipped faces and tile lists. LOD
 // selection has already finished, so shared boundaries read identical steps.
 priv fn setup_batches(mut batches: Vec<Raster>, vertices: [Vertex], g: Grid, matrix: Mat4, mode: Mode) -> Stats
     needs { std.tasks.Tasks }
 {
     let count = batches.len()
+    let splits = [0u64; 49]
+    share_chunks(mut splits, g, matrix, count)
     let parts = batches.slice_mut(0, count)
     std.tasks.par_for_chunks_mut(mut parts, 1) { index, mut worker =>
-        let lo = g.chunks.len() * index / count
-        let hi = g.chunks.len() * (index + 1) / count
         reset_geometry(mut worker[0])
-        submit_range(mut worker[0], vertices, g, matrix, mode, lo, hi)
+        submit_range(mut worker[0], vertices, g, matrix, mode, splits[index], splits[index + 1])
         bin_faces(mut worker[0])
     }
     total_stats(batches)
