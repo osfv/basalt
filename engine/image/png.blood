@@ -49,7 +49,11 @@ priv fn discard_png(path: str, cause: std.sys.IoKind) -> Error needs { std.sys.F
 
 /// Create a new PNG without replacing an existing file.
 pub fn write_png(frame: Frame, path: str) needs { std.sys.Fs } fails { Error } {
-    let bytes = encode_png(frame)
+    save_png(encode_png(frame), path)?
+}
+
+/// Write an encoded PNG without replacing an existing file.
+pub fn save_png(bytes: Vec<u8>, path: str) needs { std.sys.Fs } fails { Error } {
     // Another process may have created the file since sequence preflight.
     // Open exclusively after encoding so that even a late conflict is harmless.
     let fd = std.sys.Fs.open(path, .CreateNew) catch {

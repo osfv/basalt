@@ -15,6 +15,9 @@ priv fn check_destination(path: str) needs { std.sys.Fs } fails { basalt.Error }
     if exists { fail basalt.Error { message: "'$path' already exists. Choose a new filename or output directory." } }
 }
 
+// Six frames at 1920 x 1080, or one at 3840 x 2160.
+priv const BATCH_PIXELS: u64 = 12_441_600
+
 priv fn frame_path(dir: str, i: u64) -> str {
     let number = "$i"
     let prefix = "000000"
@@ -28,15 +31,26 @@ priv fn sequence(mut e: basalt.Engine, dir: str, duration: f32, fps: u64)
     ensure_folder(dir)?
     let count = std.num.max(1u64, (duration * fps.to_f32()).round().to_u64())
     for i in 0..count { check_destination(frame_path(dir, i))? }
+    // Encoding takes about as long as rendering but uses a single core, so
+    // encode several frames at once. Large frames would take too much memory.
+    let batch = std.num.clamp(BATCH_PIXELS / (e.frame.width * e.frame.height), 1, std.tasks.Tasks.width())
+    let frames = Vec.with_capacity<basalt.Frame>(batch)
     for i in 0..count {
         let t = i.to_f32() / count.to_f32()
         e.camera = basalt.cinematic(e, t)
         basalt.flow_clip(mut e, t, duration)
         basalt.render(mut e)
-        let path = frame_path(dir, i)
-        basalt.capture(e, path)?
-        if i % fps == 0 || i + 1 == count {
-            std.sys.Stdio.eprintln("Saved ${i + 1}/$count  $path")
+        frames.push(basalt.Frame { width: e.frame.width, height: e.frame.height, pixels: e.frame.pixels.clone() })
+        if frames.len() < batch && i + 1 < count { continue }
+        let files = std.tasks.par_map_dynamic(frames, 1, |frame| basalt.encode_png(frame))
+        let first = i + 1 - frames.len()
+        frames.clear()
+        for k in 0..files.len() {
+            let path = frame_path(dir, first + k)
+            basalt.save_png(files[k], path)?
+            if (first + k) % fps == 0 || first + k + 1 == count {
+                std.sys.Stdio.eprintln("Saved ${first + k + 1}/$count  $path")
+            }
         }
     }
 }
