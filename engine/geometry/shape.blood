@@ -55,7 +55,7 @@ priv fn shape_loss(vertices: [Vertex], width: u64, c: Chunk, sx: u64, sz: u64) -
     loss
 }
 
-/// Record how much of its shape each chunk beyond the primary grid loses at
+/// Measure the bounds of each chunk and record how much of its shape each chunk beyond the primary grid loses at
 /// every coarser level. A single vertex there can carry a whole peak. Inside
 /// the primary grid distance alone decides, since holding back its rough
 /// ground costs far more triangles than the difference is worth.
@@ -67,6 +67,7 @@ priv fn measure_shape(mut g: Grid, vertices: [Vertex]) needs { std.tasks.Tasks }
     let chunks = g.chunks.slice_mut(0, count)
     std.tasks.par_for_chunks_mut(mut chunks, 16) { _, mut part =>
         for c in mut part {
+            c.bounds = chunk_bounds(vertices, width, c)
             let max_x = widest_stride(c.x, c.end_x, width, border)
             let max_z = widest_stride(c.z, c.end_z, height, border)
             if max_x == 16 && max_z == 16 { continue }

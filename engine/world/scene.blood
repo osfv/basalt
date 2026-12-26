@@ -192,7 +192,7 @@ pub fn height_scene(h: Heightfield, options: Settings, generated: Option<terrain
     let (vertices, texture) = if generated.is_none() && std.num.max(h.width, h.height) < 512 {
         detailed_surface(h, env)
     } else { expanded_surface(h, env, border, generated) }
-    let grid = Grid.new(vertices, h.width + 2 * border, h.height + 2 * border, h.dx.max(h.dz))
+    let grid = plan_grid(vertices, h.width + 2 * border, h.height + 2 * border, h.dx.max(h.dz))
     grid.border = border
     measure_shape(mut grid, vertices)
     if generated is .Some(cfg) {

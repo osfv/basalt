@@ -34,6 +34,21 @@ pub fn Grid.empty() -> Grid { Grid { width: 0, height: 0, columns: 0, size: 0.0,
 pub fn Grid.new(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid
     requires width >= 2 && height >= 2 && width * height == vertices.len() && cell > 0.0
 {
+    let g = plan_grid(vertices, width, height, cell)
+    for c in mut g.chunks { c.bounds = chunk_bounds(vertices, width, c) }
+    g
+}
+
+priv fn chunk_bounds(vertices: [Vertex], width: u64, c: Chunk) -> Aabb {
+    let bounds = Aabb.point(vertices[c.z * width + c.x].position)
+    for j in c.z..=c.end_z {
+        for v in vertices[j * width + c.x..=j * width + c.end_x] { bounds.grow(v.position) }
+    }
+    bounds
+}
+
+// Everything but the bounds of the chunks.
+priv fn plan_grid(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid {
     let columns = (width - 2) / CHUNK + 1
     let rows = (height - 2) / CHUNK + 1
     let chunks = Vec.with_capacity<Chunk>(rows * columns)
@@ -43,11 +58,7 @@ pub fn Grid.new(vertices: [Vertex], width: u64, height: u64, cell: f32) -> Grid
             let z = row * CHUNK
             let end_x = std.num.min(x + CHUNK, width - 1)
             let end_z = std.num.min(z + CHUNK, height - 1)
-            let bounds = Aabb.point(vertices[z * width + x].position)
-            for j in z..=end_z {
-                for i in x..=end_x { bounds.grow(vertices[j * width + i].position) }
-            }
-            chunks.push(Chunk { x, z, end_x, end_z, bounds })
+            chunks.push(Chunk { x, z, end_x, end_z, bounds: Aabb.point(vertices[z * width + x].position) })
         }
     }
     Grid { width, height, columns, size: cell, chunks, ridges: find_ridges(vertices, width, height) }
