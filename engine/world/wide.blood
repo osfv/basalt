@@ -562,13 +562,15 @@ priv fn first_lane(mask: u32) -> u64 {
     0
 }
 
-// Shade eight pixels seen from above the water. A block can mix land, sky
-// and water: each kind is shaded for the whole block and picked by lane. With
-// ripples set, blocks and lanes without water keep their last pixels.
-priv fn resolve_block(
-    mut pixels: [u32], scene: Scene, mirror: Reflection, v: View, start: Vec3, x: u64,
-    samples: [Sample], maps: Patterns, curve: [u8], ripples: bool,
-) {
+// Shade eight samples seen from above the water. A block can mix land, sky
+// and water: each kind is shaded for the whole block and picked by lane. Also
+// returns a mask of the shaded lanes. With ripples set, that leaves out blocks
+// and lanes without water.
+@inline(always)
+priv fn shade_block(
+    scene: Scene, mirror: Reflection, v: View, start: Vec3, x: u64, samples: [Sample], maps: Patterns, ripples: bool,
+) -> (Wide3, u32) {
+    let none = wide3(Vec3 {})
     let one = wide(1.0)
     let column = wide(x.to_f32()) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
     let ray = wide3(start).add(wide3(v.right).scale(column))
@@ -587,7 +589,7 @@ priv fn resolve_block(
     let sky = std.simd.boolx8.bitmask(clear) & (255 ^ wet)
     let land = 255 ^ wet ^ sky
     if ripples {
-        if wet == 0 && (land == 0 || scene.wet.is_empty()) { return }
+        if wet == 0 && (land == 0 || scene.wet.is_empty()) { return (none, 0) }
         sky = 0
     }
     let river = false
@@ -598,7 +600,7 @@ priv fn resolve_block(
     }
     if ripples && !river { land = 0 }
     let done = wet | land | sky
-    if done == 0 { return }
+    if done == 0 { return (none, 0) }
     let color = if wet == 255 || land == 255 || sky == 255 {
         let len = std.simd.f32x8.sqrt(ray.dot(ray))
         let dir = ray.scale(one / len)
@@ -606,6 +608,15 @@ priv fn resolve_block(
         else if land != 0 { wide_ground(scene, v, ray, dir, len, t, tints(s), maps, river) }
         else { wide_sky(v.light, dir, maps) }
     } else { mixed_block(scene, mirror, v, ray, t, tw, s, maps, wet, land, sky, river) }
+    (color, done)
+}
+
+priv fn resolve_block(
+    mut pixels: [u32], scene: Scene, mirror: Reflection, v: View, start: Vec3, x: u64,
+    samples: [Sample], maps: Patterns, curve: [u8], ripples: bool,
+) {
+    let (color, done) = shade_block(scene, mirror, v, start, x, samples, maps, ripples)
+    if done == 0 { return }
     let r = wide_code(color.x, v.exposure)
     let g = wide_code(color.y, v.exposure)
     let b = wide_code(color.z, v.exposure)
@@ -613,6 +624,23 @@ priv fn resolve_block(
         if done >> i.to_u32() & 1 == 0 { continue }
         pixels[i] = (curve[r[i].to_u64()].to_u32() << 16) | (curve[g[i].to_u64()].to_u32() << 8)
             | curve[b[i].to_u64()].to_u32()
+    }
+}
+
+// Add one row of samples to the pixels they belong to, n samples to each.
+priv fn sum_row(mut sums: [Vec3], scene: Scene, mirror: Reflection, v: View, start: Vec3, samples: [Sample], maps: Patterns, n: u64) {
+    let x: u64 = 0
+    while x + LANES <= samples.len() {
+        let (color, _) = shade_block(scene, mirror, v, start, x, samples[x..x + LANES], maps, false)
+        let r = lanes(color.x)
+        let g = lanes(color.y)
+        let b = lanes(color.z)
+        for i in 0..LANES { sums[(x + i) / n] = sums[(x + i) / n].add(v3(r[i], g[i], b[i])) }
+        x += LANES
+    }
+    for i in x..samples.len() {
+        let ray = start.add(v.right.scale(i.to_f32()))
+        sums[i / n] = sums[i / n].add(shade(scene, mirror, v, ray, samples[i], maps))
     }
 }
 

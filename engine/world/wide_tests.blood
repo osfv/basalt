@@ -79,3 +79,26 @@ test "vector cells round down and wrap like single ones" {
         }
     }
 }
+
+test "supersampled rows add the same samples in the same order" {
+    provide { std.tasks.PoolTasks } {
+        let e = test_landscape(53, 31, Settings { samples: 3 })?
+        e.tide = 0.3
+        e.camera.pitch = -0.2
+        render(mut e)
+        let v = view_for(e)
+        for y in 0..31u64 {
+            for x in 0..53u64 {
+                let sum = Vec3 {}
+                for j in 0..3u64 {
+                    let start = v.forward.add(v.up.scale((y * 3).to_f32())).add(v.up.scale(j.to_f32()))
+                    for i in x * 3..x * 3 + 3 {
+                        let ray = start.add(v.right.scale(i.to_f32()))
+                        sum = sum.add(shade(e.scene, e.mirror, v, ray, e.buffer.samples[(y * 3 + j) * 159 + i], e.maps))
+                    }
+                }
+                assert e.frame.pixels[y * 53 + x] == resolve_pixel(v, sum.scale(1.0 / 9.0), e.curve)
+            }
+        }
+    }
+}

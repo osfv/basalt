@@ -103,10 +103,10 @@ priv fn resolve_pixel(v: View, color: Vec3, curve: [u8]) -> u32 {
 priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [Sample], mirror: Reflection, maps: Patterns, curve: [u8], n: u64) {
     let width = pixels.len()
     let start = v.forward.add(v.up.scale((y * n).to_f32()))
+    let blocks = v.mode == .Shaded && (!v.water || v.eye.y > v.sea)
     if n == 1 {
         let row = y * width
         let x: u64 = 0
-        let blocks = v.mode == .Shaded && (!v.water || v.eye.y > v.sea)
         while x < width {
             let end = std.num.min(x + LANES, width)
             if blocks && end - x == LANES {
@@ -122,6 +122,16 @@ priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [
         return
     }
     let stride = width * n
+    if blocks {
+        let totals = Vec.filled<Vec3>(width, Vec3 {})
+        let sums = totals.slice_mut(0, width)
+        for j in 0..n {
+            let row = (y * n + j) * stride
+            sum_row(mut sums, scene, mirror, v, start.add(v.up.scale(j.to_f32())), samples[row..row + stride], maps, n)
+        }
+        for x in 0..width { pixels[x] = resolve_pixel(v, sums[x].scale(1.0 / (n * n).to_f32()), curve) }
+        return
+    }
     for x in 0..width {
         let sum = Vec3 {}
         for j in 0..n {
