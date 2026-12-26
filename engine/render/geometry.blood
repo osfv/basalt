@@ -4,8 +4,8 @@ namespace basalt
 priv const SUBPIXEL: i64 = 256
 priv const HALF_PIXEL: i64 = 128
 
-// Small targets need shorter tiles or most workers have nothing to draw.
-priv fn tile_rows(height: u64) -> u64 { if height <= 384 { 8 } else if height <= 640 { 16 } else { 24 } }
+// Short tiles share the terrain evenly and stay in each worker's cache.
+priv fn tile_rows(height: u64) -> u64 { if height <= 384 { 8 } else { 12 } }
 
 @derive(Copy)
 priv struct Projected {
