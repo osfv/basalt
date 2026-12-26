@@ -1,21 +1,85 @@
 namespace basalt.terrain
 
-@inline
-priv fn transfer(mut delta: Vec<f32>, from: u64, to: u64, drop: f32, limit: f32, rate: f32) {
-    let excess = drop.abs() - limit
-    if excess > 0.0 {
-        let amount = if drop > 0.0 { excess * rate } else { -excess * rate }
-        delta[from] -= amount
-        delta[to] += amount
+// Height that a cell gains from a neighbour which is diff metres higher.
+@inline(always)
+priv fn slide(diff: f32, limit: f32, rate: f32) -> f32 {
+    let excess = diff.abs() - limit
+    if excess > 0.0 { if diff > 0.0 { excess * rate } else { -excess * rate } } else { 0.0 }
+}
+
+@inline(always)
+priv fn slide8(diff: simd<f32, 8>, limit: f32, rate: f32) -> simd<f32, 8> {
+    let zero = std.simd.f32x8.splat(0.0)
+    let excess = std.simd.f32x8.abs(diff) - std.simd.f32x8.splat(limit)
+    let amount = excess * std.simd.f32x8.splat(rate)
+    let signed = std.simd.f32x8.select(diff > zero, amount, std.simd.f32x8.neg(amount))
+    std.simd.f32x8.select(excess > zero, signed, zero)
+}
+
+// Limits and rates for the neighbours along X, along Z and on the diagonals.
+@derive(Copy)
+priv struct Talus {
+    priv x: f32
+    priv z: f32
+    priv diagonal: f32
+    priv rate: f32
+}
+
+// Both ends of an edge must round alike, so every cell adds its neighbours
+// in the same order, from northwest to southeast.
+priv fn weather_edge(from: [f32], w: u64, rows: u64, col: u64, row: u64, t: Talus) -> f32 {
+    let i = row * w + col
+    let h = from[i]
+    let half = t.rate * 0.5
+    let sum: f32 = 0.0
+    if row > 0 {
+        if col > 0 { sum += slide(from[i - w - 1] - h, t.diagonal, half) }
+        sum += slide(from[i - w] - h, t.z, t.rate)
+        if col + 1 < w { sum += slide(from[i - w + 1] - h, t.diagonal, half) }
+    }
+    if col > 0 { sum += slide(from[i - 1] - h, t.x, t.rate) }
+    if col + 1 < w { sum += slide(from[i + 1] - h, t.x, t.rate) }
+    if row + 1 < rows {
+        sum += slide(from[i + w] - h, t.z, t.rate)
+        if col > 0 { sum += slide(from[i + w - 1] - h, t.diagonal, half) }
+        if col + 1 < w { sum += slide(from[i + w + 1] - h, t.diagonal, half) }
+    }
+    h + sum
+}
+
+priv fn weather_row(from: [f32], mut to: [f32], w: u64, rows: u64, row: u64, t: Talus) {
+    let col: u64 = 0
+    let inner = row > 0 && row + 1 < rows
+    let half = t.rate * 0.5
+    while col < w {
+        if !inner || col == 0 || col + 9 > w {
+            to[col] = weather_edge(from, w, rows, col, row, t)
+            col += 1
+            continue
+        }
+        let i = row * w + col
+        let h = std.simd.f32x8.load_slice(from, i)
+        let sum = std.simd.f32x8.splat(0.0)
+        sum += slide8(std.simd.f32x8.load_slice(from, i - w - 1) - h, t.diagonal, half)
+        sum += slide8(std.simd.f32x8.load_slice(from, i - w) - h, t.z, t.rate)
+        sum += slide8(std.simd.f32x8.load_slice(from, i - w + 1) - h, t.diagonal, half)
+        sum += slide8(std.simd.f32x8.load_slice(from, i - 1) - h, t.x, t.rate)
+        sum += slide8(std.simd.f32x8.load_slice(from, i + 1) - h, t.x, t.rate)
+        sum += slide8(std.simd.f32x8.load_slice(from, i + w) - h, t.z, t.rate)
+        sum += slide8(std.simd.f32x8.load_slice(from, i + w - 1) - h, t.diagonal, half)
+        sum += slide8(std.simd.f32x8.load_slice(from, i + w + 1) - h, t.diagonal, half)
+        std.simd.f32x8.store_slice(h + sum, mut to, col)
+        col += 8
     }
 }
 
-// Evaluate each edge once against a frozen surface. Equal and opposite
-// transfers conserve mass and avoid a preferred traversal direction.
+// Evaluate each edge from both ends against a frozen surface. Equal and
+// opposite transfers conserve mass and avoid a preferred traversal direction.
 // The last pass has a zero threshold, giving a scaled 3x3 Gaussian blur.
-priv fn weather(mut heights: Vec<f32>, c: Config, dx: f32, dz: f32) {
+priv fn weather(mut heights: Vec<f32>, c: Config, dx: f32, dz: f32) needs { std.tasks.Tasks } {
     if c.erosion == 0 && c.smoothing == 0.0 { return }
     let w = c.width
+    let rows = c.height
     let diagonals = (dx * dx + dz * dz).sqrt()
     let talus: f32 = match c.preset {
         .Alpine => 1.15,
@@ -24,37 +88,17 @@ priv fn weather(mut heights: Vec<f32>, c: Config, dx: f32, dz: f32) {
         .Highlands => 0.55,
         .Badlands => 1.35,
     }
-    let delta = Vec.filled<f32>(heights.len(), 0.0)
+    let next = Vec.filled<f32>(heights.len(), 0.0)
     for pass in 0..=c.erosion {
         let blur = pass == c.erosion
         if blur && c.smoothing == 0.0 { break }
-        let rate: f32 = if blur { c.smoothing * 0.125 } else { 0.10 }
         let slope: f32 = if blur { 0.0 } else { talus }
-        let tx = slope * dx
-        let tz = slope * dz
-        let td = slope * diagonals
-        for row in 0..c.height {
-            for col in 0..w {
-                let i = row * w + col
-                let h = heights[i]
-                if col + 1 < w {
-                    transfer(mut delta, i, i + 1, h - heights[i + 1], tx, rate)
-                }
-                if row + 1 < c.height {
-                    let j = i + w
-                    transfer(mut delta, i, j, h - heights[j], tz, rate)
-                    if col > 0 {
-                        transfer(mut delta, i, j - 1, h - heights[j - 1], td, rate * 0.5)
-                    }
-                    if col + 1 < w {
-                        transfer(mut delta, i, j + 1, h - heights[j + 1], td, rate * 0.5)
-                    }
-                }
-            }
+        let t = Talus {
+            x: slope * dx, z: slope * dz, diagonal: slope * diagonals
+            rate: if blur { c.smoothing * 0.125 } else { 0.10 }
         }
-        for i in 0..heights.len() {
-            heights[i] += delta[i]
-            delta[i] = 0.0
-        }
+        let cells = next.slice_mut(0, w * rows)
+        std.tasks.par_for_chunks_mut(mut cells, w) { row, mut to => weather_row(heights, mut to, w, rows, row, t) }
+        std.mem.swap(mut heights, mut next)
     }
 }

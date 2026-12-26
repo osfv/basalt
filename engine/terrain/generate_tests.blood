@@ -10,9 +10,11 @@ test "serial and pooled generation agree and both seed halves affect relief" {
             serial.push(c.elevation * landform(c, x, z))
         }
     }
-    incise(mut serial, c, 187.5, 375.0)
-    weather(mut serial, c, 187.5, 375.0)
-    let wet = flow(mut serial, c, 187.5, 375.0)
+    let wet = provide { std.tasks.Tasks.Deterministic } {
+        incise(mut serial, c, 187.5, 375.0)
+        weather(mut serial, c, 187.5, 375.0)
+        flow(mut serial, c, 187.5, 375.0)
+    }
     provide { std.tasks.PoolTasks } {
         let a = generate(c)?
         let b = generate(c)?
@@ -97,7 +99,7 @@ test "runoff cuts downstream banks, sparing the divide and submerged cells" {
     for row in 0..c.height {
         for col in 0..c.width { h.push(75.0 - 10.0 * row.to_f32()) }
     }
-    incise(mut h, c, 10.0, 10.0)
+    provide { std.tasks.PoolTasks } { incise(mut h, c, 10.0, 10.0) }
     assert h[7] == 65.0
     assert h[32] < 15.0 && h[32] > 0.0
     assert h[37] < 5.0 && h[37] > 0.0
@@ -108,14 +110,14 @@ test "thermal weathering preserves mass and respects steepness and spacing" {
     let c = Config { width: 3, height: 3, erosion: 1, smoothing: 0.0 }
     let h = Vec.filled<f32>(9, 0.0)
     h[4] = 100.0
-    weather(mut h, c, 10.0, 100.0)
+    provide { std.tasks.PoolTasks } { weather(mut h, c, 10.0, 100.0) }
     assert h[4] < 100.0 && h[3] > 0.0 && h[5] == h[3]
     assert h[1] == 0.0 && h[7] == 0.0
     let total: f32 = 0.0
     for v in h { total += v }
     assert (total - 100.0).abs() < 0.0001
     let flat = Vec.filled<f32>(9, 10.0)
-    weather(mut flat, Config { smoothing: 1.0, ..c }, 1.0, 1.0)
+    provide { std.tasks.PoolTasks } { weather(mut flat, Config { smoothing: 1.0, ..c }, 1.0, 1.0) }
     for v in flat { assert v == 10.0 }
 }
 
@@ -123,7 +125,7 @@ test "smoothing spreads an impulse without losing its volume" {
     let c = Config { width: 3, height: 3, erosion: 0, smoothing: 1.0 }
     let h = Vec.filled<f32>(9, 0.0)
     h[4] = 16.0
-    weather(mut h, c, 1.0, 1.0)
+    provide { std.tasks.PoolTasks } { weather(mut h, c, 1.0, 1.0) }
     assert h == [1.0, 2.0, 1.0, 2.0, 4.0, 2.0, 1.0, 2.0, 1.0]
 }
 
