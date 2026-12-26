@@ -58,6 +58,7 @@ priv fn benchmark(mut e: basalt.Engine, a: Args) needs { std.tasks.Tasks, std.sy
     let setup_ms = decimal2(setup.to_f64() / divisor)
     let raster_ms = decimal2(raster.to_f64() / divisor)
     let resolve_ms = decimal2(resolve.to_f64() / divisor)
+    let overlap = if a.serial || reflections == 0 { "" } else { "   (reflection overlaps geometry and raster)" }
     let report = """
         Basalt 1.2.0   CPU benchmark
         $source   seed ${a.seed}   ${a.time}   ${a.mode}   ${a.quality}
@@ -65,7 +66,7 @@ priv fn benchmark(mut e: basalt.Engine, a: Args) needs { std.tasks.Tasks, std.sy
         $WARMUP warmup frames   $FRAMES measured frames
         $fps FPS   mean $ms ms   median $median ms   p95 $p95 ms   p99 $p99 ms
         $rate million triangles/s   $triangles rasterized triangles
-        Mean stages   reflection $reflection_ms ms   geometry $setup_ms ms   raster $raster_ms ms   resolve $resolve_ms ms
+        Mean stages   reflection $reflection_ms ms   geometry $setup_ms ms   raster $raster_ms ms   resolve $resolve_ms ms$overlap
         """
     std.sys.Stdio.write_out("$report\n")?
 }
