@@ -18,11 +18,24 @@ priv struct Ridges {
     // One line of minima per border, in runs of RIDGE cells.
     priv along_x: Vec<f32> = []
     priv along_z: Vec<f32> = []
+    // Coordinates where the runs of a border meet. The last one repeats so that
+    // whole vectors can be read past the end.
+    priv posts_x: Vec<f32> = []
+    priv posts_z: Vec<f32> = []
     // Reused every frame.
     priv cover: Vec<Cover> = []
 }
 
 priv fn runs(cells: u64) -> u64 { (cells + RIDGE - 1) / RIDGE }
+
+// A full chunk has eight runs, one per lane.
+priv const CHUNK_RUNS: u64 = 8
+
+priv fn run_posts(side: [f32]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for i in 0..=runs(side.len() - 1) + CHUNK_RUNS { out.push(side[std.num.min(i * RIDGE, side.len() - 1)]) }
+    out
+}
 
 priv fn border_minima(vertices: [Vertex], width: u64, height: u64, across: bool) -> Vec<f32> {
     let length = if across { width } else { height }
@@ -48,7 +61,7 @@ priv fn find_ridges(vertices: [Vertex], width: u64, height: u64) -> Ridges {
     for i in 0..width { xs.push(vertices[i].position.x) }
     for j in 0..height { zs.push(vertices[j * width].position.z) }
     Ridges {
-        xs, zs
+        posts_x: run_posts(xs), posts_z: run_posts(zs), xs, zs
         along_x: border_minima(vertices, width, height, true)
         along_z: border_minima(vertices, width, height, false)
     }
@@ -73,9 +86,9 @@ priv fn hide_chunks(mut g: Grid, eye: Vec3, matrix: Mat4) {
     let rows = g.chunks.len() / g.columns
     for forward in [true, false] {
         let deep = Sweep { depth: rows, across: g.columns, step: g.columns, stride: 1, eye: eye.z, side: eye.x, height: eye.y, rows: true, forward }
-        sweep(mut g.ridges.cover, deep, g.chunks, g.ridges.zs, g.ridges.xs, g.ridges.along_x, g.size)
+        sweep(mut g.ridges.cover, deep, g.chunks, g.ridges.zs, g.ridges.posts_x, g.ridges.along_x, g.size)
         let wide = Sweep { depth: g.columns, across: rows, step: 1, stride: g.columns, eye: eye.x, side: eye.z, height: eye.y, rows: false, forward }
-        sweep(mut g.ridges.cover, wide, g.chunks, g.ridges.xs, g.ridges.zs, g.ridges.along_z, g.size)
+        sweep(mut g.ridges.cover, wide, g.chunks, g.ridges.xs, g.ridges.posts_z, g.ridges.along_z, g.size)
     }
     for i in 0..g.chunks.len() { g.chunks[i].hidden = g.ridges.cover[i].hidden }
 }
@@ -118,9 +131,14 @@ priv fn shadow(s: Sweep, box: Aabb, near: f32, far: f32) -> (f32, f32) {
         (right / (if right > 0.0 { near } else { far }) + REACH) * scale)
 }
 
+@inline(always)
+priv fn run_bins(posts: [f32], first: u64, side: f32, inv: f32, scale: f32) -> simd<f32, 8> {
+    ((std.simd.f32x8.load_slice(posts, first) - wide(side)) * wide(inv) + wide(REACH)) * wide(scale)
+}
+
 // Walk rows of chunks away from the eye. Project each border onto a plane at
 // unit distance, where every sight line keeps one position and one slope.
-priv fn sweep(mut state: Vec<Cover>, s: Sweep, chunks: [Chunk], fixed: [f32], side: [f32], minima: [f32], size: f32) {
+priv fn sweep(mut state: Vec<Cover>, s: Sweep, chunks: [Chunk], fixed: [f32], posts: [f32], minima: [f32], size: f32) {
     let limit = BINS.to_f32()
     // Only the part of the skyline in front of chunks in view matters.
     let first_bin = BINS
@@ -143,19 +161,24 @@ priv fn sweep(mut state: Vec<Cover>, s: Sweep, chunks: [Chunk], fixed: [f32], si
     if first_bin > last_bin { return }
     let skyline = [-std.f32.INFINITY; 1024]
     let scale = limit / (2.0 * REACH)
-    let count = runs(side.len() - 1)
+    let count = posts.len() - 1 - CHUNK_RUNS
+    let line = [std.f32.INFINITY; 1024]
     for k in 0..=last_row {
         let row = if s.forward { k } else { s.depth - 1 - k }
         let (near, far) = borders(s, row, fixed)
         if near <= size { continue }
         let inv = 1.0 / near
-        let line = [std.f32.INFINITY; 1024]
+        let block = first_bin & ~7
+        while block <= last_bin {
+            std.simd.f32x8.store_slice(wide(std.f32.INFINITY), mut line, block)
+            block += LANES
+        }
         let border = (if s.forward { row } else { row + 1 }) * count
         for col in 0..s.across {
-            let first = col * (CHUNK / RIDGE)
-            let end = std.num.min(first + CHUNK / RIDGE, count)
-            let lo = ((side[first * RIDGE] - s.side) * inv + REACH) * scale
-            let hi = ((side[std.num.min(end * RIDGE, side.len() - 1)] - s.side) * inv + REACH) * scale
+            let first = col * CHUNK_RUNS
+            let end = std.num.min(first + CHUNK_RUNS, count)
+            let lo = ((posts[first] - s.side) * inv + REACH) * scale
+            let hi = ((posts[end] - s.side) * inv + REACH) * scale
             if hi < first_bin.to_f32() { continue }
             if lo >= (last_bin + 1).to_f32() { break }
             // The chunk on the near side shares this border.
@@ -164,29 +187,41 @@ priv fn sweep(mut state: Vec<Cover>, s: Sweep, chunks: [Chunk], fixed: [f32], si
             if s.forward && row > 0 { edge = std.num.max(edge, state[i - s.step].span) }
             if !s.forward && row + 1 < s.depth { edge = std.num.max(edge, state[i + s.step].span) }
             let group = std.num.max(1u64, edge / RIDGE)
-            let at = first
-            while at < end {
-                let stop = std.num.min(at + group, end)
-                let low = std.f32.INFINITY
-                for r in at..stop { low = low.min(minima[border + r]) }
-                let a = ((side[at * RIDGE] - s.side) * inv + REACH) * scale
-                let b = ((side[std.num.min(stop * RIDGE, side.len() - 1)] - s.side) * inv + REACH) * scale
-                at = stop
-                if b < first_bin.to_f32() || a >= (last_bin + 1).to_f32() { continue }
-                let slope = (low - s.height) * inv
-                for bin in a.max(first_bin.to_f32()).to_u64()..=b.min(last_bin.to_f32()).to_u64() {
-                    line[bin] = line[bin].min(slope)
+            let lows = [std.f32.INFINITY; 8]
+            for r in 0..end - first { lows[r] = minima[border + first + r] }
+            if group > 1 {
+                // An edge that spans several runs can sink to the lowest.
+                let at: u64 = 0
+                while at < CHUNK_RUNS {
+                    let stop = std.num.min(at + group, CHUNK_RUNS)
+                    let low = std.f32.INFINITY
+                    for r in at..stop { low = low.min(lows[r]) }
+                    for r in at..stop { lows[r] = low }
+                    at = stop
                 }
+            }
+            let slopes = lanes((std.simd.f32x8.from_array(lows) - wide(s.height)) * wide(inv))
+            let a = run_bins(posts, first, s.side, inv, scale)
+            let b = run_bins(posts, first + 1, s.side, inv, scale)
+            let from = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.max(a, wide(first_bin.to_f32()))))
+            let to = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.min(b, wide(last_bin.to_f32()))))
+            let seen = std.simd.boolx8.bitmask((b >= wide(first_bin.to_f32())) & (a < wide((last_bin + 1).to_f32())))
+            for r in 0..end - first {
+                if seen >> r.to_u32() & 1 == 0 { continue }
+                for bin in from[r].to_u64()..=to[r].to_u64() { line[bin] = line[bin].min(slopes[r]) }
             }
         }
         // The border may cover only part of the bins at its two ends.
-        for p in [side[0], side[side.len() - 1]] {
+        for p in [posts[0], posts[count]] {
             let bin = ((p - s.side) * inv + REACH) * scale
             if bin >= 0.0 && bin < limit { line[bin.to_u64()] = -std.f32.INFINITY }
         }
-        for bin in first_bin..=last_bin {
-            let slope = line[bin]
-            if slope < std.f32.INFINITY { skyline[bin] = skyline[bin].max(slope) }
+        block = first_bin & ~7
+        while block <= last_bin {
+            let slope = std.simd.f32x8.load_slice(line, block)
+            let top = std.simd.f32x8.load_slice(skyline, block)
+            std.simd.f32x8.store_slice(pick((slope < wide(std.f32.INFINITY)) & (slope > top), slope, top), mut skyline, block)
+            block += LANES
         }
         for col in 0..s.across {
             let i = row * s.step + col * s.stride
