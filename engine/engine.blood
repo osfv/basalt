@@ -109,9 +109,9 @@ priv fn resolve_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [
         let blocks = v.mode == .Shaded && (!v.water || v.eye.y > v.sea)
         while x < width {
             let end = std.num.min(x + LANES, width)
-            if !blocks || end - x < LANES
-                || !resolve_block(mut pixels[x..end], scene, mirror, v, start, x, samples[row + x..row + end], maps, curve, false)
-            {
+            if blocks && end - x == LANES {
+                resolve_block(mut pixels[x..end], scene, mirror, v, start, x, samples[row + x..row + end], maps, curve, false)
+            } else {
                 for i in x..end {
                     let ray = start.add(v.right.scale(i.to_f32()))
                     pixels[i] = resolve_pixel(v, shade(scene, mirror, v, ray, samples[row + i], maps), curve)
@@ -146,9 +146,9 @@ priv fn ripple_row(mut pixels: [u32], scene: Scene, y: u64, v: View, samples: [S
     let x: u64 = 0
     while x < width {
         let end = std.num.min(x + LANES, width)
-        if end - x < LANES
-            || !resolve_block(mut pixels[x..end], scene, mirror, v, start, x, samples[row + x..row + end], maps, curve, true)
-        {
+        if end - x == LANES {
+            resolve_block(mut pixels[x..end], scene, mirror, v, start, x, samples[row + x..row + end], maps, curve, true)
+        } else {
             for i in x..end {
                 let ray = start.add(v.right.scale(i.to_f32()))
                 let s = samples[row + i]
