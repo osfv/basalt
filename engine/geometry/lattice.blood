@@ -153,7 +153,7 @@ priv fn project_row(mut r: Raster, mut out: ScreenRow, row: SiteRow, count: u64,
         let vs = lanes(std.simd.f32x8.load_slice(row.v, at) * q)
         for k in 0..n {
             r.points.push(Projected {
-                x: out.x[at + k].to_i64(), y: out.y[at + k].to_i64(), q: qs[k], depth: ds[k]
+                x: out.x[at + k], y: out.y[at + k], q: qs[k], depth: ds[k]
                 color: v3(qs[k], qs[k], qs[k]), uv: v2(us[k], vs[k])
             })
         }

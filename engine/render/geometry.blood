@@ -9,8 +9,8 @@ priv fn tile_rows(height: u64) -> u64 { if height <= 384 { 8 } else { 12 } }
 
 @derive(Copy)
 priv struct Projected {
-    priv x: i64
-    priv y: i64
+    priv x: i32
+    priv y: i32
     priv q: f32
     priv depth: f32
     priv color: Vec3
@@ -104,8 +104,8 @@ priv fn project(mut r: Raster, v: ClipVertex) -> u32 {
     let x = (1.0 + v.clip.x * q).clamp(0.0, 2.0) * (r.width.to_f32() * 128.0)
     let y = (1.0 - v.clip.y * q).clamp(0.0, 2.0) * (r.height.to_f32() * 128.0)
     let point = Projected {
-        x: (x + 0.5).to_i64()
-        y: (y + 0.5).to_i64()
+        x: (x + 0.5).to_i32()
+        y: (y + 0.5).to_i32()
         q
         depth: if r.orthographic { 2.0 - v.clip.z * q } else { q }
         color: v.color.scale(q)
@@ -128,17 +128,17 @@ priv fn stage(mut r: Raster, v: ClipVertex) -> Staged {
 // 64-bit determinant therefore fits even at the largest supported resolution.
 @inline @overflow(wrap)
 priv fn area2(a: Projected, b: Projected, c: Projected) -> i64 {
-    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    (b.x - a.x).to_i64() * (c.y - a.y).to_i64() - (b.y - a.y).to_i64() * (c.x - a.x).to_i64()
 }
 
 @inline @overflow(wrap)
-priv fn pixel_lo(a: i64, b: i64, c: i64) -> u16 {
-    ((std.num.min(a, std.num.min(b, c)) + HALF_PIXEL - 1) >> 8).to_u16()
+priv fn pixel_lo(a: i32, b: i32, c: i32) -> u16 {
+    ((std.num.min(a, std.num.min(b, c)) + HALF_PIXEL.to_i32() - 1) >> 8).to_u16()
 }
 
 @inline @overflow(wrap)
-priv fn pixel_hi(a: i64, b: i64, c: i64) -> u16 {
-    ((std.num.max(a, std.num.max(b, c)) + HALF_PIXEL) >> 8).to_u16()
+priv fn pixel_hi(a: i32, b: i32, c: i32) -> u16 {
+    ((std.num.max(a, std.num.max(b, c)) + HALF_PIXEL.to_i32()) >> 8).to_u16()
 }
 
 priv fn emit_face(mut r: Raster, ia: u32, ib: u32, ic: u32, first: bool, last: bool) {

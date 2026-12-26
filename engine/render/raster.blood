@@ -13,11 +13,11 @@ priv struct Edge {
 // Keep the unbiased edge for interpolation, especially on subpixel triangles.
 @inline @overflow(wrap)
 priv fn edge(a: Projected, b: Projected, x: i64, y: i64, wire: bool) -> Edge {
-    let dx = b.x - a.x
-    let dy = b.y - a.y
+    let dx = (b.x - a.x).to_i64()
+    let dy = (b.y - a.y).to_i64()
     let inclusive = dy < 0 || (dy == 0 && dx > 0)
     Edge {
-        value: dx * (y - a.y) - dy * (x - a.x)
+        value: dx * (y - a.y.to_i64()) - dy * (x - a.x.to_i64())
         step_x: -dy * SUBPIXEL
         step_y: dx * SUBPIXEL
         bias: if inclusive { 0 } else { -1 }
