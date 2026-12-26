@@ -25,10 +25,11 @@ test "lake absorption depends on the local bed and reflection sees terrain behin
 test "periodic field is bilinear at centres and both sides of the wrap" {
     let n = PATTERN_SIDE
     let scale = 1.0 / n.to_f32()
-    let values = Vec.filled<f32>(n * n, 0.0)
+    let values = Vec.filled<f32>(PATTERN_ROW * n, 0.0)
     values[0] = 1.0
+    values[n] = 1.0
     values[n - 1] = -1.0
-    values[n * n - 1] = 0.5
+    values[PATTERN_ROW * (n - 1) + n - 1] = 0.5
     assert field(values, 0.5 * scale, 0.5 * scale) == 1.0
     assert field(values, -0.5 * scale, 0.5 * scale) == -1.0
     assert field(values, 0.0, 0.0) == 0.125

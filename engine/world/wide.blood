@@ -100,12 +100,35 @@ priv fn wide_index(x: simd<f32, 8>) -> (simd<f32, 8>, simd<i32, 8>) {
     (whole, wide_bits(whole + wide(WHOLE)) & std.simd.i32x8.splat(0x3f_ffff))
 }
 
+// Eight values and the one after each. Reading both at once halves the loads.
 @inline(always)
-priv fn gather(values: [f32], at: [i32; 8]) -> simd<f32, 8> {
-    std.simd.f32x8.from_array([
-        values[at[0].to_u64()], values[at[1].to_u64()], values[at[2].to_u64()], values[at[3].to_u64()],
-        values[at[4].to_u64()], values[at[5].to_u64()], values[at[6].to_u64()], values[at[7].to_u64()],
-    ])
+priv fn neighbours(values: [f32], cells: simd<i32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let at = std.simd.i32x8.to_array(cells)
+    let a = std.simd.f32x2.load_slice(values, at[0].to_u64())
+    let b = std.simd.f32x2.load_slice(values, at[1].to_u64())
+    let c = std.simd.f32x2.load_slice(values, at[2].to_u64())
+    let d = std.simd.f32x2.load_slice(values, at[3].to_u64())
+    let e = std.simd.f32x2.load_slice(values, at[4].to_u64())
+    let f = std.simd.f32x2.load_slice(values, at[5].to_u64())
+    let g = std.simd.f32x2.load_slice(values, at[6].to_u64())
+    let h = std.simd.f32x2.load_slice(values, at[7].to_u64())
+    (std.simd.f32x8.from_array([
+        std.simd.f32x2.lane(a, 0), std.simd.f32x2.lane(b, 0), std.simd.f32x2.lane(c, 0), std.simd.f32x2.lane(d, 0),
+        std.simd.f32x2.lane(e, 0), std.simd.f32x2.lane(f, 0), std.simd.f32x2.lane(g, 0), std.simd.f32x2.lane(h, 0),
+    ]), std.simd.f32x8.from_array([
+        std.simd.f32x2.lane(a, 1), std.simd.f32x2.lane(b, 1), std.simd.f32x2.lane(c, 1), std.simd.f32x2.lane(d, 1),
+        std.simd.f32x2.lane(e, 1), std.simd.f32x2.lane(f, 1), std.simd.f32x2.lane(g, 1), std.simd.f32x2.lane(h, 1),
+    ]))
+}
+
+// Blend four values around each cell, given the cells and those one row on.
+@inline(always)
+priv fn wide_layer(
+    data: [f32], top: simd<i32, 8>, bottom: simd<i32, 8>, x: simd<f32, 8>, y: simd<f32, 8>,
+) -> simd<f32, 8> {
+    let (nw, ne) = neighbours(data, top)
+    let (sw, se) = neighbours(data, bottom)
+    wide_mix(wide_mix(nw, ne, x), wide_mix(sw, se, x), y)
 }
 
 @inline(always) @overflow(wrap)
@@ -115,29 +138,9 @@ priv fn wide_field(values: [f32], u: simd<f32, 8>, v: simd<f32, 8>) -> simd<f32,
     let y = v * wide(PATTERN_SIDE.to_f32()) - wide(0.5)
     let (i, x0) = wide_cell(x, side)
     let (j, y0) = wide_cell(y, side)
-    let one = std.simd.i32x8.splat(1)
-    let mask = std.simd.i32x8.splat(side - 1)
-    let row = std.simd.i32x8.splat(side)
-    let x1 = (x0 + one) & mask
-    let a = y0 * row
-    let b = ((y0 + one) & mask) * row
-    let dx = x - i
-    let nw = gather(values, std.simd.i32x8.to_array(a + x0))
-    let ne = gather(values, std.simd.i32x8.to_array(a + x1))
-    let sw = gather(values, std.simd.i32x8.to_array(b + x0))
-    let se = gather(values, std.simd.i32x8.to_array(b + x1))
-    wide_mix(wide_mix(nw, ne, dx), wide_mix(sw, se, dx), y - j)
-}
-
-@inline(always) @overflow(wrap)
-priv fn wide_layer(data: [f32], at: simd<i32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> {
-    let one = std.simd.i32x8.splat(1)
-    let below = at + std.simd.i32x8.splat(ROCK_ROW.to_i32())
-    let nw = gather(data, std.simd.i32x8.to_array(at))
-    let ne = gather(data, std.simd.i32x8.to_array(at + one))
-    let sw = gather(data, std.simd.i32x8.to_array(below))
-    let se = gather(data, std.simd.i32x8.to_array(below + one))
-    wide_mix(wide_mix(nw, ne, x), wide_mix(sw, se, x), y)
+    let y1 = (y0 + std.simd.i32x8.splat(1)) & std.simd.i32x8.splat(side - 1)
+    let row = std.simd.i32x8.splat(PATTERN_ROW.to_i32())
+    wide_layer(values, y0 * row + x0, y1 * row + x0, x - i, y - j)
 }
 
 @overflow(wrap)
@@ -146,10 +149,11 @@ priv fn wide_rock_sample(data: [f32], p: Wide3) -> simd<f32, 8> {
     let (x, i) = wide_cell(p.x, period)
     let (y, j) = wide_cell(p.y, period)
     let (z, k) = wide_cell(p.z, period)
+    let row = std.simd.i32x8.splat(ROCK_ROW.to_i32())
     let slice = std.simd.i32x8.splat(ROCK_SLICE.to_i32())
-    let at = i + j * std.simd.i32x8.splat(ROCK_ROW.to_i32()) + k * slice
-    let a = wide_layer(data, at, p.x - x, p.y - y)
-    let b = wide_layer(data, at + slice, p.x - x, p.y - y)
+    let at = i + j * row + k * slice
+    let a = wide_layer(data, at, at + row, p.x - x, p.y - y)
+    let b = wide_layer(data, at + slice, at + slice + row, p.x - x, p.y - y)
     wide_mix(a, b, p.z - z)
 }
 
@@ -421,15 +425,10 @@ priv fn wide_column(scene: Scene, p: Wide3, ray_depth: simd<f32, 8>) -> simd<f32
     let v = wide((h - 1).to_f32()) * wide_saturate((p.z - wide(b.lo.z)) / wide(b.hi.z - b.lo.z))
     let i = std.simd.i32x8.min(wide_index(u).1, std.simd.i32x8.splat((w - 2).to_i32()))
     let j = std.simd.i32x8.min(wide_index(v).1, std.simd.i32x8.splat((h - 2).to_i32()))
-    let one = std.simd.i32x8.splat(1)
     let row = std.simd.i32x8.splat(w.to_i32())
     let at = j * row + i
     let dx = u - std.simd.i32x8.to_f32(i)
-    let nw = gather(scene.relief, std.simd.i32x8.to_array(at))
-    let ne = gather(scene.relief, std.simd.i32x8.to_array(at + one))
-    let sw = gather(scene.relief, std.simd.i32x8.to_array(at + row))
-    let se = gather(scene.relief, std.simd.i32x8.to_array(at + row + one))
-    let ground = wide_mix(wide_mix(nw, ne, dx), wide_mix(sw, se, dx), v - std.simd.i32x8.to_f32(j))
+    let ground = wide_layer(scene.relief, at, at + row, dx, v - std.simd.i32x8.to_f32(j))
     std.simd.f32x8.max(wide(scene.sea) - ground, wide(0.0))
 }
 

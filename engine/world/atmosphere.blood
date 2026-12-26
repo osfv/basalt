@@ -22,9 +22,12 @@ priv fn periodic(x: f32, y: f32, period: u32, seed: u32) -> f32 {
 }
 
 priv const PATTERN_SIDE: u64 = 512
+// Each row ends with a copy of its first value, so the right neighbour of any
+// texel follows it in memory.
+priv const PATTERN_ROW: u64 = PATTERN_SIDE + 1
 
 // Keep the three fields in separate arrays. Each shader needs only one
-// channel per lookup, and masking wraps both neighbours across the seam.
+// channel per lookup, and masking wraps the cells across the seam.
 priv struct Patterns {
     priv clouds: Vec<f32>
     priv stone: Vec<f32>
@@ -41,12 +44,11 @@ priv fn field(values: [f32], u: f32, v: f32) -> f32 {
     let j = y.floor()
     let x0 = i.to_i64().to_u64() & mask
     let y0 = j.to_i64().to_u64() & mask
-    let x1 = (x0 + 1) & mask
-    let a = y0 * PATTERN_SIDE
-    let b = ((y0 + 1) & mask) * PATTERN_SIDE
+    let a = y0 * PATTERN_ROW + x0
+    let b = ((y0 + 1) & mask) * PATTERN_ROW + x0
     let dx = x - i
-    let top = mix(values[a + x0], values[a + x1], dx)
-    let bottom = mix(values[b + x0], values[b + x1], dx)
+    let top = mix(values[a], values[a + 1], dx)
+    let bottom = mix(values[b], values[b + 1], dx)
     mix(top, bottom, y - j)
 }
 
@@ -55,11 +57,11 @@ priv fn field(values: [f32], u: f32, v: f32) -> f32 {
 priv fn patterns(seed: u64) -> Patterns needs { std.tasks.Tasks } {
     let side = PATTERN_SIDE
     let key = (seed ^ (seed >> 32)).to_u32()
-    let pixels = Vec.filled<Vec3>(side * side, Vec3 {})
-    let cells = pixels.slice_mut(0, side * side)
-    std.tasks.par_for_chunks_mut(mut cells, side) { j, mut row =>
+    let pixels = Vec.filled<Vec3>(PATTERN_ROW * side, Vec3 {})
+    let cells = pixels.slice_mut(0, PATTERN_ROW * side)
+    std.tasks.par_for_chunks_mut(mut cells, PATTERN_ROW) { j, mut row =>
         let y = j.to_f32() / side.to_f32()
-        for i in 0..row.len() {
+        for i in 0..side {
             let x = i.to_f32() / side.to_f32()
             let a = periodic(x, y, 4, key)
             let b = periodic(x, y, 8, key ^ 12)
@@ -74,6 +76,7 @@ priv fn patterns(seed: u64) -> Patterns needs { std.tasks.Tasks } {
             let wind = b * 0.19 + d * 0.25 + e * 0.46 + f * 0.23 + g * 0.15
             row[i] = v3(clouds, stone, wind)
         }
+        row[side] = row[0]
     }
     let clouds = Vec.with_capacity<f32>(pixels.len())
     let stone = Vec.with_capacity<f32>(pixels.len())
